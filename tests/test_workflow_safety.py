@@ -77,6 +77,8 @@ class WorkflowSafetyTests(unittest.TestCase):
                  and jobName == 'windows-modular-candidate') or
                 (path.name == 'visionworkshop-modular-preview-release.yml'
                  and jobName == 'publish-preview') or
+                (path.name == 'visionworkshop-modular-preview-preflight.yml'
+                 and jobName == 'preflight-preview') or
                 (path.name == 'visionworkshop-core-diagnostic.yml'
                  and jobName == 'windows-core-exit-diagnostic') or
                 (path.name == 'visionworkshop-offline-network.yml'
@@ -367,6 +369,32 @@ class WorkflowSafetyTests(unittest.TestCase):
     verify, = [step for step in steps if step.get('name') == 'Verify published Preview']
     self.assertIn('isPrerelease', verify['run'])
     self.assertIn('expected-release-assets.txt', verify['run'])
+
+
+  def test_modular_preview_preflight_cannot_publish_or_trigger_candidate_build(self) -> None:
+    name = 'visionworkshop-modular-preview-preflight.yml'
+    data, events = loadWorkflow(name)
+    self.assertEqual(set(events), {'push'})
+    self.assertEqual(events['push']['branches'], ['test/visionworkshop-modular-loader'])
+    self.assertEqual(events['push']['paths'], ['ci/visionworkshop-modular-preview-preflight.json'])
+    self.assertEqual(set(data['jobs']), {'preflight-preview'})
+    text = (WORKFLOWS / name).read_text(encoding='utf-8')
+    for forbidden in ('secrets.', 'gh release', 'git push', 'contents: write',
+                      'ci/visionworkshop-modular-release-request.json',
+                      'ci/visionworkshop-modular-candidate.json'):
+      self.assertNotIn(forbidden, text)
+    steps = getSteps(data)
+    token_steps = [step for step in steps if 'GH_TOKEN' in step.get('env', {})]
+    self.assertEqual(len(token_steps), 1)
+    self.assertEqual(token_steps[0]['env']['GH_TOKEN'], '${{ github.token }}')
+    for step in steps:
+      if step.get('uses', '').startswith('actions/checkout@'):
+        self.assertTrue(step['with']['ref'])
+        self.assertIs(step['with']['persist-credentials'], False)
+    self.assertIn('prepare_visionworkshop_modular_release.py', text)
+    self.assertIn('sha256sum --check SHA256SUMS.txt', text)
+    upload, = [step for step in steps if step.get('uses', '').startswith('actions/upload-artifact@')]
+    self.assertEqual(upload['with']['path'], 'preflight-evidence/')
 
 
 if __name__ == '__main__':
