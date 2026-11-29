@@ -1,0 +1,129 @@
+name: VisionWorkshop modular Preview preflight
+
+on:
+  push:
+    branches:
+      - test/visionworkshop-modular-loader
+    paths:
+      - 'ci/visionworkshop-modular-preview-preflight.json'
+      - '.github/workflows/visionworkshop-modular-preview-preflight.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  preflight-preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout exact preflight request
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Bind immutable candidate request
+        id: request
+        shell: bash
+        run: |
+          python -I -S -B - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          request = json.loads(Path("ci/visionworkshop-modular-preview-preflight.json").read_text(encoding="utf-8"))
+          for key in ("candidate_builder_sha", "app_sha"):
+              if not re.fullmatch(r"[a-f0-9]{40}", request[key]):
+                  raise SystemExit(f"Invalid {key}")
+          for key in ("candidate_run_id", "candidate_run_attempt"):
+              if type(request[key]) is not int or request[key] <= 0:
+                  raise SystemExit(f"Invalid {key}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              for key in ("candidate_builder_sha", "app_sha", "candidate_run_id", "candidate_run_attempt"):
+                  output.write(f"{key}={request[key]}\n")
+          PY
+
+      - name: Checkout exact candidate installation guide
+        uses: actions/checkout@v7
+        with:
+          repository: jsdfhasuh/emo-vision-train
+          ref: ${{ steps.request.outputs.app_sha }}
+          path: candidate-app
+          sparse-checkout: docs/offline-modules.md
+          sparse-checkout-cone-mode: false
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Verify exact successful candidate and download original artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ steps.request.outputs.candidate_run_id }}
+          RUN_ATTEMPT: ${{ steps.request.outputs.candidate_run_attempt }}
+          BUILDER_SHA: ${{ steps.request.outputs.candidate_builder_sha }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > "$RUNNER_TEMP/candidate-run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100" > "$RUNNER_TEMP/candidate-artifacts.json"
+          python -I -S -B - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          temp = Path(os.environ["RUNNER_TEMP"])
+          run = json.loads((temp / "candidate-run.json").read_text(encoding="utf-8"))
+          expected = {"id": int(os.environ["RUN_ID"]), "run_attempt": int(os.environ["RUN_ATTEMPT"]),
+                      "head_sha": os.environ["BUILDER_SHA"], "status": "completed", "conclusion": "success",
+                      "head_branch": "test/visionworkshop-modular-loader",
+                      "path": ".github/workflows/visionworkshop-modular-candidate.yml"}
+          for field, value in expected.items():
+              if run.get(field) != value:
+                  raise SystemExit(f"Candidate {field} mismatch: {run.get(field)!r}")
+          inventory = json.loads((temp / "candidate-artifacts.json").read_text(encoding="utf-8"))
+          suffix = f"-{expected['id']}-{expected['run_attempt']}"
+          modules = ("runtime.torch", "runtime.ort", "runtime.science", "runtime.vision",
+                     "feature.yolo", "feature.patchcore", "resource.yolo", "resource.patchcore-cnn",
+                     "resource.patchcore-dino", "resource.image-simplification", "resource.edgesam")
+          prefixes = ("visionworkshop-modular-evidence", "visionworkshop-modular-product-evidence",
+                      "visionworkshop-module-index", "visionworkshop-core-candidate")
+          expected_names = {prefix + suffix for prefix in prefixes}
+          expected_names.update("visionworkshop-module-" + name + suffix for name in modules)
+          artifacts = inventory["artifacts"]
+          if inventory["total_count"] != 15 or len(artifacts) != 15 or {item["name"] for item in artifacts} != expected_names:
+              raise SystemExit("Candidate artifact set is not the exact expected 15 files")
+          for item in artifacts:
+              if (item.get("expired") is not False or type(item.get("size_in_bytes")) is not int
+                      or item["size_in_bytes"] <= 0 or not re.fullmatch(r"sha256:[a-f0-9]{64}", item.get("digest", ""))
+                      or item.get("workflow_run", {}).get("id") != expected["id"]
+                      or item.get("workflow_run", {}).get("head_sha") != expected["head_sha"]):
+                  raise SystemExit("Invalid artifact provenance or availability: " + item["name"])
+          PY
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/visionworkshop-artifacts"
+
+      - name: Checkout candidate release preparation code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.request.outputs.candidate_builder_sha }}
+          path: candidate-builder
+          persist-credentials: false
+
+      - name: Prepare and verify release assets without publication
+        shell: bash
+        run: |
+          set -o pipefail
+          python -I -S -B candidate-builder/scripts/prepare_visionworkshop_modular_release.py \
+            --artifacts-root "$RUNNER_TEMP/visionworkshop-artifacts" \
+            --request "ci/visionworkshop-modular-preview-preflight.json" \
+            --install-guide candidate-app/docs/offline-modules.md \
+            --output "$RUNNER_TEMP/visionworkshop-release-assets" | tee "$RUNNER_TEMP/preflight-result.json"
+          (cd "$RUNNER_TEMP/visionworkshop-release-assets" && sha256sum --check SHA256SUMS.txt)
+          mkdir -p preflight-evidence
+          cp "$RUNNER_TEMP/preflight-result.json" "$RUNNER_TEMP/candidate-artifacts.json" "$RUNNER_TEMP/candidate-run.json" preflight-evidence/
+          cp "$RUNNER_TEMP/visionworkshop-release-assets/"{SHA256SUMS.txt,module-index.json,visionworkshop-modular-release-identity.json,INSTALL.md,RELEASE_NOTES.md} preflight-evidence/
+          printf '%s\n' 'Asset preparation only: merged-source and publication gates have NOT_RUN; no Release created.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload preflight evidence only
+        uses: actions/upload-artifact@v4
+        with:
+          name: visionworkshop-modular-preview-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          path: preflight-evidence/
+          if-no-files-found: error
+          retention-days: 7
