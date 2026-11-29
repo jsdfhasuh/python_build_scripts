@@ -6,6 +6,7 @@ on:
       - test/visionworkshop-modular-loader
     paths:
       - 'ci/visionworkshop-modular-preview-preflight.json'
+      - '.github/workflows/visionworkshop-modular-preview-preflight.yml'
 
 permissions:
   contents: read
@@ -42,6 +43,17 @@ jobs:
               for key in ("candidate_builder_sha", "app_sha", "candidate_run_id", "candidate_run_attempt"):
                   output.write(f"{key}={request[key]}\n")
           PY
+
+      - name: Checkout exact candidate installation guide
+        uses: actions/checkout@v7
+        with:
+          repository: jsdfhasuh/emo-vision-train
+          ref: ${{ steps.request.outputs.app_sha }}
+          path: candidate-app
+          sparse-checkout: docs/offline-modules.md
+          sparse-checkout-cone-mode: false
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+          persist-credentials: false
 
       - name: Verify exact successful candidate and download original artifacts
         shell: bash
@@ -91,16 +103,6 @@ jobs:
         with:
           ref: ${{ steps.request.outputs.candidate_builder_sha }}
           path: candidate-builder
-          persist-credentials: false
-
-      - name: Checkout exact candidate installation guide
-        uses: actions/checkout@v7
-        with:
-          repository: jsdfhasuh/emo-vision-train
-          ref: ${{ steps.request.outputs.app_sha }}
-          path: candidate-app
-          sparse-checkout: docs/offline-modules.md
-          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Prepare and verify release assets without publication

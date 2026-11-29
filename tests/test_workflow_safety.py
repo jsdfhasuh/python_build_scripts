@@ -354,6 +354,20 @@ class WorkflowSafetyTests(unittest.TestCase):
     self.assertIn('git merge-base --is-ancestor', merged['run'])
     app_merge, = [step for step in steps if step.get('name') == 'Checkout and verify exact application source']
     self.assertIn('git -C app merge-base --is-ancestor', app_merge['run'])
+    self.assertIn('git -C app checkout --detach "$APP_SHA"', app_merge['run'])
+    app_checkout, = [step for step in steps if step.get('name') == 'Checkout application main for candidate ancestry']
+    self.assertTrue(app_checkout['uses'].startswith('actions/checkout@'))
+    self.assertEqual(app_checkout['with'], {
+      'repository': 'jsdfhasuh/emo-vision-train',
+      'ref': 'refs/heads/main',
+      'path': 'app',
+      'fetch-depth': 0,
+      'token': '${{ secrets.SOURCE_REPO_TOKEN || github.token }}',
+      'persist-credentials': False,
+    })
+    self.assertLess(steps.index(app_checkout), steps.index(app_merge))
+    text = (WORKFLOWS / 'visionworkshop-modular-preview-release.yml').read_text(encoding='utf-8')
+    self.assertEqual(text.count('secrets.SOURCE_REPO_TOKEN'), 1)
     create_draft, = [step for step in steps if step.get('name') == 'Create draft Preview with verified assets']
     self.assertEqual(create_draft['env']['GH_TOKEN'], '${{ secrets.RELEASE_REPO_TOKEN }}')
     self.assertIn('request["release_repo"] != "jsdfhasuh/emo-vision-train-release"', request['run'])
@@ -376,10 +390,13 @@ class WorkflowSafetyTests(unittest.TestCase):
     data, events = loadWorkflow(name)
     self.assertEqual(set(events), {'push'})
     self.assertEqual(events['push']['branches'], ['test/visionworkshop-modular-loader'])
-    self.assertEqual(events['push']['paths'], ['ci/visionworkshop-modular-preview-preflight.json'])
+    self.assertEqual(events['push']['paths'], [
+      'ci/visionworkshop-modular-preview-preflight.json',
+      '.github/workflows/visionworkshop-modular-preview-preflight.yml',
+    ])
     self.assertEqual(set(data['jobs']), {'preflight-preview'})
     text = (WORKFLOWS / name).read_text(encoding='utf-8')
-    for forbidden in ('secrets.', 'gh release', 'git push', 'contents: write',
+    for forbidden in ('RELEASE_REPO_TOKEN', 'gh release', 'git push', 'contents: write',
                       'ci/visionworkshop-modular-release-request.json',
                       'ci/visionworkshop-modular-candidate.json'):
       self.assertNotIn(forbidden, text)
@@ -391,6 +408,14 @@ class WorkflowSafetyTests(unittest.TestCase):
       if step.get('uses', '').startswith('actions/checkout@'):
         self.assertTrue(step['with']['ref'])
         self.assertIs(step['with']['persist-credentials'], False)
+    source_checkout, = [step for step in steps if step.get('name') == 'Checkout exact candidate installation guide']
+    self.assertTrue(source_checkout['uses'].startswith('actions/checkout@'))
+    self.assertEqual(source_checkout['with']['repository'], 'jsdfhasuh/emo-vision-train')
+    self.assertEqual(source_checkout['with']['ref'], '${{ steps.request.outputs.app_sha }}')
+    self.assertEqual(source_checkout['with']['token'], '${{ secrets.SOURCE_REPO_TOKEN || github.token }}')
+    self.assertEqual(text.count('secrets.'), 1)
+    download, = [step for step in steps if step.get('name') == 'Verify exact successful candidate and download original artifacts']
+    self.assertLess(steps.index(source_checkout), steps.index(download))
     self.assertIn('prepare_visionworkshop_modular_release.py', text)
     self.assertIn('sha256sum --check SHA256SUMS.txt', text)
     upload, = [step for step in steps if step.get('uses', '').startswith('actions/upload-artifact@')]

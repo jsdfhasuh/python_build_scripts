@@ -97,16 +97,25 @@ jobs:
             exit 1
           }
 
+      - name: Checkout application main for candidate ancestry
+        uses: actions/checkout@v7
+        with:
+          repository: jsdfhasuh/emo-vision-train
+          ref: refs/heads/main
+          path: app
+          fetch-depth: 0
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+          persist-credentials: false
+
       - name: Checkout and verify exact application source
         shell: bash
         run: |
-          git clone --filter=blob:none --no-checkout --single-branch --branch main \
-            https://github.com/jsdfhasuh/emo-vision-train.git app
-          git -C app checkout --detach "$APP_SHA"
-          git -C app merge-base --is-ancestor "$APP_SHA" origin/main || {
+          git -C app merge-base --is-ancestor "$APP_SHA" HEAD || {
             echo "::error::Candidate application commit is not merged into main"
             exit 1
           }
+          git -C app checkout --detach "$APP_SHA"
+          test "$(git -C app rev-parse HEAD)" = "$APP_SHA"
           test -f app/docs/offline-modules.md
 
       - name: Download the exact candidate artifacts
