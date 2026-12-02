@@ -9,6 +9,11 @@ on:
       recipient:
         type: string
         required: true
+      controlled_delivery:
+        description: Nonsecret Broker slot commitments; signed URLs and keys are never workflow inputs.
+        type: string
+        required: false
+        default: ''
       designer_only:
         description: Run only the additional Designer frozen proof
         type: boolean
@@ -21,11 +26,23 @@ on:
         default: false
 permissions:
   contents: read
+  issues: read
 jobs:
   validate_selection:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
+      - name: Refuse ambiguous or disabled source delivery
+        shell: bash
+        env:
+          DELIVERY: ${{ inputs.controlled_delivery }}
+          MODE: ${{ vars.EMO_CI_CONTROLLED_SOURCE_ENABLED }}
+        run: |
+          case "$MODE" in
+            ''|false) test -z "$DELIVERY" ;;
+            true) test -n "$DELIVERY" ;;
+            *) exit 1 ;;
+          esac
       - name: Reject incompatible target selections
         if: inputs.designer_only && inputs.runtime_only
         run: exit 1
@@ -148,7 +165,36 @@ jobs:
           Add-Content -Path $env:GITHUB_OUTPUT -Value "installer_enabled=$($installerEnabled.ToString().ToLowerInvariant())"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "inno_version=$innoVersion"
 
+      - name: Checkout immutable caller controller (controlled delivery only)
+        if: inputs.controlled_delivery != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: jsdfhasuh/emo_master_ci
+          ref: ${{ github.workflow_sha }}
+          path: controller
+          persist-credentials: false
+
+      - name: Receive authenticated product checkout
+        if: inputs.controlled_delivery != ''
+        uses: ./controller/.github/actions/controlled-source
+        with:
+          delivery: ${{ inputs.controlled_delivery }}
+          lane: ${{ inputs.designer_only && 'designer-validation' || 'runtime-buildonly' }}
+          execution-sha: ${{ inputs.product_sha }}
+          mailbox-issue: ${{ vars.EMO_CI_CONTROLLED_SOURCE_MAILBOX_ISSUE }}
+          actor-id: ${{ vars.EMO_CI_CANDIDATE_BROKER_ACTOR_ID }}
+          mailbox-token: ${{ github.token }}
+
+      - name: Install verified checkout in original build location
+        if: inputs.controlled_delivery != ''
+        shell: pwsh
+        run: |
+          $workspace = $env:GITHUB_WORKSPACE
+          # Move on the same volume; never refetch or use a public checkout fallback.
+          [IO.Directory]::Move((Join-Path $workspace 'product'), (Join-Path $workspace 'source'))
+
       - name: Checkout source
+        if: inputs.controlled_delivery == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: jsdfhasuh/emo_master
@@ -506,3 +552,27 @@ jobs:
           path: ${{ runner.temp }}/emo-diagnostics.tar.age
           if-no-files-found: error
           retention-days: 7
+      - name: Remove controlled plaintext checkout after diagnostics
+        if: always() && inputs.controlled_delivery != ''
+        shell: python -I {0}
+        run: |
+          import os, stat, sys, tempfile
+          from pathlib import Path
+          workspace = Path(os.environ['GITHUB_WORKSPACE']).absolute()
+          try:
+              # The receiver may have finished just before the install step failed.
+              for leaf in ('product', 'source'):
+                  path = workspace / leaf
+                  if not os.path.lexists(path):
+                      continue
+                  sys.path.insert(0, str(workspace / 'controller' / 'ci-source' / 'bundle'))
+                  from git_snapshot import cleanup_source_stage
+                  if path.is_symlink() or (getattr(os.lstat(path), 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT) or not path.is_dir():
+                      raise ValueError('unexpected source directory')
+                  stage = Path(tempfile.mkdtemp(prefix='.buildonly-clean-', dir=workspace))
+                  path.rename(stage / 'checkout')
+                  cleanup_source_stage(stage)
+              if any(os.path.lexists(workspace / leaf) for leaf in ('product', 'source')):
+                  raise ValueError('checkout remains')
+          except Exception:
+              sys.exit('controlled_source_cleanup=failed')
