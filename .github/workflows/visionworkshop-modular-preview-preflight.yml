@@ -50,7 +50,11 @@ jobs:
           repository: jsdfhasuh/emo-vision-train
           ref: ${{ steps.request.outputs.app_sha }}
           path: candidate-app
-          sparse-checkout: docs/offline-modules.md
+          sparse-checkout: |
+            docs/offline-modules.md
+            module_contract.py
+            update_contract.py
+            modular_update.py
           sparse-checkout-cone-mode: false
           token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
           persist-credentials: false
@@ -97,6 +101,52 @@ jobs:
                   raise SystemExit("Invalid artifact provenance or availability: " + item["name"])
           PY
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/visionworkshop-artifacts"
+
+      - name: Checkout original 1.0.42 updater for compatibility check
+        uses: actions/checkout@v7
+        with:
+          repository: jsdfhasuh/emo-vision-train
+          ref: 59230ee4e6fb68557a6fdb382826568b5d541fec
+          path: baseline-app
+          sparse-checkout: modular_update.py
+          sparse-checkout-cone-mode: false
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Download exact original 1.0.42 evidence only
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/46133440850" > "$RUNNER_TEMP/baseline-run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/46133440850/artifacts?per_page=100" > "$RUNNER_TEMP/baseline-artifacts.json"
+          python -I -S -B - <<'PY'
+          import json, os
+          from pathlib import Path
+          temp = Path(os.environ["RUNNER_TEMP"])
+          run = json.loads((temp / "baseline-run.json").read_text())
+          expected = {"id": 46133440850, "run_attempt": 1, "head_sha": "403d4b5ff0e2e0965a48824f7e5c25946fd18a4f", "status": "completed", "conclusion": "success"}
+          if any(run.get(k) != v for k, v in expected.items()):
+              raise SystemExit("Original baseline run identity mismatch")
+          inventory = json.loads((temp / "baseline-artifacts.json").read_text())["artifacts"]
+          for name, artifact_id in (("visionworkshop-modular-evidence-46133440850-1", 15261246381), ("visionworkshop-module-index-46133440850-1", 15261475810)):
+              matches = [x for x in inventory if x["name"] == name]
+              if len(matches) != 1 or matches[0]["id"] != artifact_id or matches[0]["expired"] is not False or matches[0]["workflow_run"]["head_sha"] != expected["head_sha"]:
+                  raise SystemExit("Original baseline artifact missing or changed: " + name)
+          PY
+          gh run download 46133440850 --repo "$GITHUB_REPOSITORY" --name visionworkshop-modular-evidence-46133440850-1 --name visionworkshop-module-index-46133440850-1 --dir "$RUNNER_TEMP/visionworkshop-baseline"
+
+      - name: Verify actual cross-version manifests and update selection
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p preflight-evidence
+          python -I -S -B scripts/verify_visionworkshop_preview_upgrade.py \
+            --baseline "$RUNNER_TEMP/visionworkshop-baseline" \
+            --candidate "$RUNNER_TEMP/visionworkshop-artifacts" \
+            --candidate-app candidate-app --baseline-app baseline-app \
+            --output preflight-evidence/upgrade-content-comparison.json
 
       - name: Checkout candidate release preparation code
         uses: actions/checkout@v7

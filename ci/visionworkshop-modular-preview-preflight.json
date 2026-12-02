@@ -1,13 +1,13 @@
 {
-  "candidate_run_id": 46133440850,
+  "candidate_run_id": 46855173515,
   "candidate_run_attempt": 1,
-  "candidate_builder_sha": "403d4b5ff0e2e0965a48824f7e5c25946fd18a4f",
-  "app_sha": "59230ee4e6fb68557a6fdb382826568b5d541fec",
-  "core_version": "1.0.42",
+  "candidate_builder_sha": "37457c26fec37e98f035617ad63c3518c5a81c03",
+  "app_sha": "e2fbacfaca8755d89ce84d2b4d21d849889c0963",
+  "core_version": "1.0.43",
   "max_core_version": "1.1.0",
-  "build_id": "1.0.42+preview1",
-  "tag_name": "v1.0.42-preview.1",
-  "release_title": "VisionWorkshop v1.0.42 Preview 1",
+  "build_id": "1.0.43+preview1",
+  "tag_name": "v1.0.43-preview.1",
+  "release_title": "VisionWorkshop v1.0.43 Preview 1 - Upgrade acceptance",
   "expected_case_count": 26,
   "release_repo": "jsdfhasuh/emo-vision-train-release"
 }
