@@ -1,0 +1,73 @@
+name: Withdraw VisionWorkshop 1.0.42 Preview only
+
+on:
+  push:
+    branches:
+      - 'release-requests/withdraw-v1.0.42-preview.1'
+    paths:
+      - '.github/workflows/visionworkshop-withdraw-preview-1042.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: visionworkshop-withdraw-preview-1042
+  cancel-in-progress: false
+
+jobs:
+  withdraw-preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Unpublish exact Preview release without deleting assets or tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          repo='jsdfhasuh/emo-vision-train-release'
+          tag='v1.0.42-preview.1'
+          id=462073510
+          test -n "$GH_TOKEN"
+          gh api "repos/$repo/releases/$id" > "$RUNNER_TEMP/before.json"
+          jq -e --arg tag "$tag" --argjson id "$id" '
+            .id == $id and .tag_name == $tag and .prerelease == true
+            and .immutable == false and (.assets | length) == 21
+            and ([.assets[] | select(.name == "VisionWorkshop-Core-1.0.42.zip"
+                and .digest == "sha256:fed7f1398bb95417223b64d8f689a173a7252dc3e7d078ff8bdef69c72586cad")] | length) == 1
+            and ([.assets[] | select(.name == "module-index.json"
+                and .digest == "sha256:e6aa54a8d8b61d4dec101d9a0d33daf604364883e8f7bfb9911f75a9cb35c62a")] | length) == 1
+          ' "$RUNNER_TEMP/before.json" >/dev/null
+          gh api "repos/$repo/releases/latest" --jq '.tag_name' | grep -Fx 'v1.0.41'
+          gh api "repos/$repo/git/ref/tags/$tag" --jq '.object.sha' > "$RUNNER_TEMP/tag-before.txt"
+          if jq -e '.draft == true' "$RUNNER_TEMP/before.json" >/dev/null; then
+            echo 'The exact Preview release is already a draft.'
+          else
+            gh api --method PATCH "repos/$repo/releases/$id" -F draft=true -f make_latest=false > /dev/null
+          fi
+          gh api "repos/$repo/releases/$id" > "$RUNNER_TEMP/after.json"
+          jq -e --arg tag "$tag" --argjson id "$id" '.id == $id and .tag_name == $tag and .draft == true and .prerelease == true and (.assets | length) == 21' "$RUNNER_TEMP/after.json" >/dev/null
+          for phase in before after; do
+            jq -S '[.assets[] | {id,name,size,digest,state}] | sort_by(.id)' "$RUNNER_TEMP/$phase.json" > "$RUNNER_TEMP/$phase-assets.json"
+          done
+          diff -u "$RUNNER_TEMP/before-assets.json" "$RUNNER_TEMP/after-assets.json"
+          gh api "repos/$repo/git/ref/tags/$tag" --jq '.object.sha' > "$RUNNER_TEMP/tag-after.txt"
+          diff -u "$RUNNER_TEMP/tag-before.txt" "$RUNNER_TEMP/tag-after.txt"
+          gh api "repos/$repo/releases/latest" --jq '.tag_name' | grep -Fx 'v1.0.41'
+          echo 'Exact 1.0.42 Preview converted to draft; all 21 assets and original tag retained.'
+      - name: Verify public release discovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          api='https://api.github.com/repos/jsdfhasuh/emo-vision-train-release'
+          for attempt in 1 2 3 4; do
+            curl --fail --silent --show-error -H 'Accept: application/vnd.github+json' -H 'Cache-Control: no-cache' "$api/releases?per_page=100" > "$RUNNER_TEMP/public-releases.json"
+            if jq -e 'all(.[]; .tag_name != "v1.0.42-preview.1")' "$RUNNER_TEMP/public-releases.json" >/dev/null; then
+              curl --fail --silent --show-error -H 'Accept: application/vnd.github+json' "$api/releases/latest" | jq -e '.tag_name == "v1.0.41" and .draft == false and .prerelease == false'
+              echo 'Public release list no longer offers the withdrawn Preview; Stable v1.0.41 unchanged.'
+              exit 0
+            fi
+            sleep 3
+          done
+          echo 'Public listing has not yet confirmed withdrawal.' >&2
+          exit 1
