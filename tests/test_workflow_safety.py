@@ -73,6 +73,15 @@ class WorkflowSafetyTests(unittest.TestCase):
           if ((path.name == 'release-windows.yml' and jobName == 'build') or
               (path.name == 'release-emo-master.yml' and jobName in ('package', 'release'))):
             self.assertEqual(job['permissions'], {'contents': 'write'})
+          elif path.name == 'windows-package-mainline-v2.yml' and jobName == 'windows':
+            self.assertEqual(job['permissions'], {'contents': 'read', 'issues': 'read'})
+            receivers = [step for step in job['steps']
+                         if 'mailbox-token' in step.get('with', {})]
+            self.assertEqual(len(receivers), 1)
+            receiver = receivers[0]
+            self.assertEqual(receiver['uses'], './controller/.github/actions/controlled-source')
+            self.assertEqual(receiver['if'], "inputs.controlled_delivery != ''")
+            self.assertEqual(receiver['with']['mailbox-token'], '${{ github.token }}')
           elif ((path.name == 'visionworkshop-modular-candidate.yml'
                  and jobName == 'windows-modular-candidate') or
                 (path.name == 'visionworkshop-modular-preview-release.yml'
