@@ -1,9 +1,9 @@
 {
-  "app_ref": "59230ee4e6fb68557a6fdb382826568b5d541fec",
+  "app_ref": "d6ac9ed3db084831d09b291fb4e0f413a6a94e1f",
   "guarded_core": true,
   "reuse_run_attempt": "1",
   "reuse_run_id": "",
-  "core_version": "1.0.42",
+  "core_version": "1.0.43",
   "max_core_version": "1.1.0",
-  "build_id": "1.0.42+preview1"
+  "build_id": "1.0.43+preview1"
 }
