@@ -170,6 +170,7 @@ def buildIndexDocument(summary: dict, directory: Path, contract) -> dict:
     manifest = manifests[name]
     moduleEntries.append({**{key: manifest[key] for key in MODULE_FIELDS},
       'label': core['catalog'][name]['label'], 'manifest_sha256': contract.manifest_digest(manifest),
+      'content_sha256': contract.module_content_digest(manifest),
       'archive': archives[name]})
   return {
     'type': 'visionworkshop-module-index', 'schema_version': INDEX_SCHEMA,

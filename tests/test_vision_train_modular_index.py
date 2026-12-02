@@ -148,6 +148,9 @@ class ModuleIndexTests(unittest.TestCase):
     self.assertEqual(document['modules'][0]['module_id'], 'resource.example')
     self.assertTrue(all(item['build'] == self.oldBuild for item in document['modules']))
     self.assertTrue(all(item['version'] == '1.0.0' for item in document['modules']))
+    for item in document['modules']:
+      self.assertEqual(item['content_sha256'],
+                       self.contract.module_content_digest(self.manifests[item['module_id']]))
     self.assertEqual(document['compatibility_findings'], self.lock['compatibility_findings'])
     self.assertEqual(document['qualification']['release'], 'NOT_QUALIFIED')
     self.assertEqual(document['qualification']['native_execution'], 'SEPARATE_REPORT')
@@ -191,6 +194,7 @@ class ModuleIndexTests(unittest.TestCase):
       'range': lambda value: value['modules'][0]['core_versions'].update(min='1.3.0'),
       'deps': lambda value: value['modules'][0].update(requires=[]),
       'sha': lambda value: value['modules'][0]['archive'].update(sha256='f' * 64),
+      'content_sha': lambda value: value['modules'][0].update(content_sha256='f' * 64),
       'basename': lambda value: value['modules'][0]['archive'].update(name='../other.zip'),
       'missing': lambda value: value['modules'].pop(),
       'duplicate': lambda value: value['modules'].append(deepcopy(value['modules'][0])),
