@@ -1,9 +1,12 @@
 {
-  "app_ref": "4be84ebc4fdab20608a6ad607e9272577553cd68",
-  "reuse_run_attempt": "1",
-  "reuse_run_id": "46133440850",
-  "core_version": "1.0.43",
+  "app_ref": "262d34c368a9b1af2bb97c53c35b6635a94d06fd",
+  "core_version": "1.0.44",
+  "build_id": "1.0.44+preview1",
   "max_core_version": "1.1.0",
-  "build_id": "1.0.43+preview1",
-  "guarded_core": true
+  "guarded_core": true,
+  "reuse_baseline": {
+    "release_tag": "v1.0.43-preview.1",
+    "index_sha256": "114a24b03b622a3085db98316be94bb2c92b5b8d34a3e3f6b8d8b2a85c4924ac",
+    "release_id": 467309862
+  }
 }

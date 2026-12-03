@@ -41,7 +41,7 @@ from vision_train_modular_index import writeModuleIndex
 from vision_train_modular_receipts import selectSourceStaging
 from vision_train_modular_reuse import ModuleContentChanged
 from vision_train_modular_reuse import readReuseSource
-from vision_train_modular_reuse import reuseArchive
+from vision_train_modular_reuse import copyVerifiedArchive
 from vision_train_modular_reuse import validateReuseCore
 from vision_train_module_inventory import buildDependencyLock
 from vision_train_module_inventory import inventoryPayload
@@ -677,6 +677,51 @@ def buildFrozenCore(python: Path, info: dict, core: Path, metadata: dict, output
   loader.inspectCoreArchive(python, core / 'VisionWorkshop.exe', reports, environment)
 
 
+def moduleTransfers(archives: list[dict], reused: dict) -> dict:
+  """Module ZIP transport only; keep every verified ZIP in the full offline layout."""
+  built, original = [], []
+  uploadBytes = reusedBytes = 0
+  for item in archives:
+    name = item['module_id']
+    if name in reused:
+      receipt = reused[name]
+      if (item['sha256'] != receipt['sha256'] or item['bytes'] != receipt['bytes']
+          or item['manifest_sha256'] != receipt['manifest_sha256']):
+        raise BuildConfigError('Reuse upload decision requires the exact original ZIP: ' + name)
+      original.append(name)
+      reusedBytes += item['bytes']
+    else:
+      built.append(name)
+      uploadBytes += item['bytes']
+  if len(set(built + original)) != len(archives) or set(original) != set(reused):
+    raise BuildConfigError('Module transport plan does not cover the exact archive set')
+  return {'rebuilt': built, 'reused': original, 'upload_bytes': uploadBytes, 'reused_bytes': reusedBytes}
+
+
+def packagedInstalledInventory(distributions: dict, provenance: dict, manifests: dict,
+                               reused: list[dict], original: dict | None) -> dict:
+  """Record the wheel inventory for the actual shipped module RECORD bytes."""
+  packaged = dict(distributions)
+  for module in reused:
+    manifest = manifests[module['module_id']]
+    records = {entry['path']: entry['sha256'] for entry in manifest['files']}
+    for name in manifest['distributions']:
+      if name not in distributions:
+        # Source-built ultralytics has Git provenance, not a pip inventory.
+        continue
+      fresh = distributions[name]
+      prior = original['distributions'][name]
+      relative = 'site-packages/' + prior['metadata_path'] + '/RECORD'
+      if (records.get(relative) != prior['record_sha256']
+          or {k: v for k, v in prior.items() if k != 'record_sha256'}
+          != {k: v for k, v in fresh.items() if k != 'record_sha256'}
+          or any(not provenance[name].get(k) or provenance[name][k] != original['provenance'][name].get(k)
+                 for k in ('version', 'url', 'sha256'))):
+        raise BuildConfigError('Packaged distribution inventory does not match original module: ' + name)
+      packaged[name] = prior
+  return {'distributions': packaged, 'provenance': provenance}
+
+
 def buildCandidate(args) -> dict:
   started = time.monotonic()
   output = args.output.resolve()
@@ -835,10 +880,9 @@ def buildCandidate(args) -> dict:
       freshManifests[name] = manifest
       loader.writeReport(reports / 'fresh-module-manifests.json', freshManifests)
       if reuse:
-        originalRoot = output / 'source-module-staging' / name
         try:
           selected, selection = selectSourceStaging(
-            reuse, name, root / 'payload', manifest, metadata, originalRoot / 'payload', contract,
+            reuse, name, root / 'payload', manifest, metadata, None, contract,
             distributions, provenance, reports / 'module-reuse-receipts' / name)
         except ModuleContentChanged as exc:
           loader.writeReport(reports / ('module-reuse-selection-' + name + '.json'),
@@ -846,9 +890,8 @@ def buildCandidate(args) -> dict:
         else:
           loader.writeReport(reports / ('module-reuse-selection-' + name + '.json'), selection)
           destination = archives / Path(reuse['receipt']['modules'][name]['archive_path']).name
-          manifest, reusedArchives[name], evidence, originalBytes = reuseArchive(
-            reuse, name, originalRoot / 'payload', selected, metadata, destination, contract)
-          (originalRoot / contract.MANIFEST_FILE).write_bytes(originalBytes)
+          manifest = selected
+          reusedArchives[name], evidence = copyVerifiedArchive(reuse, name, manifest, metadata, destination)
           evidence['staging_selection'] = selection
           reuseReports.append(evidence)
       manifests[name] = manifest
@@ -883,6 +926,13 @@ def buildCandidate(args) -> dict:
                                     maximumBytes=contract.MAX_ARCHIVE_BYTES))
       result['module_archives'].append(dict(artifact, module_id=name,
                                             manifest_sha256=contract.manifest_digest(manifests[name])))
+    packagedPath = reports / 'packaged-installed-distributions.json'
+    loader.writeReport(packagedPath, packagedInstalledInventory(
+      distributions, provenance, manifests, reuseReports, reuse['installed'] if reuse else None))
+    result['packaged_installed_distributions'] = {
+      'path': packagedPath.name, 'size': packagedPath.stat().st_size, 'sha256': fileHash(packagedPath)}
+    result['module_transfers'] = moduleTransfers(result['module_archives'], {
+      name: reuse['receipt']['modules'][name] for name in reusedArchives})
     result.update(core=metadata, core_sha256=contract.manifest_digest(metadata),
                   dependency_lock=lock,
                   release_gate='NOT_QUALIFIED', compatibility_findings=lock['compatibility_findings'],

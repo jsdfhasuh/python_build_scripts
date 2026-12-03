@@ -1,18 +1,12 @@
-"""One-time read-only gate for the reviewed 1.0.42 -> 1.0.43 Preview."""
+"""Verify pinned Release and candidate against both shipped and target update selectors."""
 import argparse
 import hashlib
 import importlib.util
 import json
 import re
 import sys
+import zipfile
 from pathlib import Path
-
-LOCK = "0c44c15e55175c05c19e81d9a4e0f9db93f1a210927a197325221bcd1c09cacf"
-LAUNCHER = "324073e413b7e26e1f9fc4adc497e6f7fa04dc0200dfdeb54f22437e828f6c4d"
-BASE = (46133440850, "59230ee4e6fb68557a6fdb382826568b5d541fec", "403d4b5ff0e2e0965a48824f7e5c25946fd18a4f",
-        "1.0.42", "bdb1e057a2a6ebc26191affa3be806f921474b6f30357fe9a9a592d17a26288a",
-        "e6aa54a8d8b61d4dec101d9a0d33daf604364883e8f7bfb9911f75a9cb35c62a")
-
 
 def require(ok, message):
     if not ok:
@@ -32,29 +26,20 @@ def read(path, expected=None):
     return json.loads(raw)
 
 
-def load(root, identity, contract, updater, *, attempt=1, reused=False):
-    run, app, builder, version, build_sha, index_sha = identity
-    build_dir = root / f"visionworkshop-modular-evidence-{run}-{attempt}"
-    index_dir = root / f"visionworkshop-module-index-{run}-{attempt}"
-    build = read(exact(build_dir, "modular-build-summary.json"), build_sha)
-    index_path = exact(index_dir, "module-index.json")
-    index = read(index_path, index_sha)
+def load(build, index_path, manifests, contract, updater, *, version, expected, tag, reviewed_index=None):
+    index = read(index_path, reviewed_index)
     index_sha = hashlib.sha256(index_path.read_bytes()).hexdigest()
-    manifests = read(exact(build_dir, "module-manifests.json"))
-    expected = {"app_sha": app, "packager_sha": builder, "build_id": version + "+preview1"}
     core = build["core"]
-    require(build["status"] == "BUILT" and build["published"] is False
-            and build["module_reuse"]["enabled"] is reused, "Unpublished build or reuse binding mismatch")
-    require(build["source"]["commit"] == app and build["packager"]["commit"] == builder
+    require(build["status"] == "BUILT" and build["published"] is False, "Candidate provenance missing")
+    require(build["source"]["commit"] == expected["app_sha"] and build["packager"]["commit"] == expected["packager_sha"]
             and core["build"] == expected and index["build"] == expected
             and core["version"] == version, "Build identity mismatch")
-    require(core["dependency_lock_sha256"] == LOCK and index["dependency_lock_sha256"] == LOCK
-            and core["core_update_launcher_sha256"] == LAUNCHER, "Lock or launcher changed")
+    require(core["dependency_lock_sha256"] == index["dependency_lock_sha256"], "Lock mismatch")
     require(contract.manifest_digest(core) == build["core_sha256"] == index["core"]["manifest_sha256"],
             "Core manifest digest mismatch")
     require(build["module_index"]["sha256"] == index_sha, "Index is not bound to build")
     contract.validate_core(core)
-    updater.validate_module_index(index, {"tag_name": "v" + version + "-preview.1", "prerelease": True})
+    updater.validate_module_index(index, {"tag_name": tag, "prerelease": "-preview." in tag})
     indexed = {x["module_id"]: x for x in index["modules"]}
     archives = {x["module_id"]: x for x in build["module_archives"]}
     require(len(index["modules"]) == len(build["module_archives"]) == len(manifests) == 11
@@ -80,6 +65,7 @@ def main():
     parser = argparse.ArgumentParser()
     for arg in ("baseline", "candidate", "candidate-app", "baseline-app", "request", "output"):
         parser.add_argument("--" + arg, required=True, type=Path)
+    parser.add_argument("--baseline-index", type=Path)
     args = parser.parse_args()
     sys.path.insert(0, str(args.candidate_app.resolve()))
     import module_contract as contract
@@ -96,30 +82,59 @@ def main():
     attempt = request["candidate_run_attempt"]
     require(all(type(x) is int and x > 0 for x in (target[0], attempt)) and
             all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in target[1:3]), "Invalid pinned candidate")
-    require(request["build_id"] == target[3] + "+preview1" and request["tag_name"] == "v" + target[3] + "-preview.1",
-            "Wrong Preview request identity")
-    report = {"status": "FAIL", "scope": "Original CI manifest comparison, not desktop online execution",
-              "baseline_run": BASE[0], "candidate_run": target[0], "candidate_attempt": attempt, "app_sha": target[1], "builder_sha": target[2], "modules": []}
+    report = {"status": "FAIL", "scope": "Pinned Release manifest comparison; not desktop online execution",
+              "candidate_run": target[0], "candidate_attempt": attempt, "app_sha": target[1], "builder_sha": target[2], "modules": []}
     try:
-        old_core, old_index, old = load(args.baseline, BASE, contract, old_updater)
-        require(request.get("reuse_baseline") == {"run_id": BASE[0], "run_attempt": 1, "index_sha256": BASE[5]},
-                "This Core-only release requires the reviewed 1.0.42 archive baseline")
-        new_core, new_index, new = load(args.candidate, target, contract, updater, attempt=attempt, reused=True)
+        pin = request["reuse_baseline"]
+        receipt = read(args.baseline / "release-source.json")
+        require(set(pin) in ({"release_tag", "index_sha256"}, {"release_tag", "release_id", "index_sha256"})
+                and receipt.get("tag") == pin["release_tag"] and receipt.get("index_sha256") == pin["index_sha256"]
+                and type(receipt.get("release_id")) is int and receipt["release_id"] > 0
+                and receipt["release_id"] == pin.get("release_id", receipt["release_id"]),
+                "Release source does not match reviewed request")
+        old_idx_path = args.baseline_index or args.baseline / "source-module-index.json"
+        old_idx = read(old_idx_path, pin["index_sha256"])
+        old_build = read(args.baseline / "source-build-summary.json")
+        old_manifests = {}
+        for item in old_idx["modules"]:
+            desc = item["archive"]
+            require(Path(desc["name"]).name == desc["name"], "Invalid archive filename")
+            path = args.baseline / "modules" / desc["name"]
+            with zipfile.ZipFile(path) as archive:
+                info = archive.getinfo("module.json")
+                require(info.file_size <= 32*1024*1024 and archive.namelist().count("module.json") == 1,
+                        "Invalid module manifest member")
+                old_manifests[item["module_id"]] = json.loads(archive.read(info))
+        old_core, old_index, old = load(old_build, old_idx_path, old_manifests, contract, old_updater,
+            version=old_idx["core"]["version"], expected=old_idx["build"], tag=pin["release_tag"], reviewed_index=pin["index_sha256"])
+        build_dir = args.candidate / f"visionworkshop-modular-evidence-{target[0]}-{attempt}"
+        idx_dir = args.candidate / f"visionworkshop-module-index-{target[0]}-{attempt}"
+        new_build = read(exact(build_dir, "modular-build-summary.json"))
+        new_core, new_index, new = load(new_build, exact(idx_dir, "module-index.json"), read(exact(build_dir, "module-manifests.json")),
+            contract, updater, version=target[3], expected={"app_sha":target[1],"packager_sha":target[2],"build_id":request["build_id"]},
+            tag=request["tag_name"])
+        report["baseline_release"] = {k: receipt[k] for k in ("release_id", "tag", "index_sha256")}
+        report["target_index_sha256"] = new_build["module_index"]["sha256"]
+        require(new_core["dependency_lock_sha256"] == old_core["dependency_lock_sha256"],
+                "Dependency lock changed: online Core update is incompatible; full install migration required")
+        require(new_core["core_update_launcher_sha256"] == old_core["core_update_launcher_sha256"],
+                "Native launcher changed: dedicated bootstrap migration required")
         require(old_core["catalog"] == new_core["catalog"] and old_core["python"] == new_core["python"],
                 "Core catalog or ABI changed")
         old_updater.validate_module_index(new_index, {"tag_name": request["tag_name"], "prerelease": True})
         report["old_updater_accepts_new_index"] = True
         contract.validate_module_set(new_core, old)
         report["old_modules_compatible_with_new_core"] = True
-        report["dependency_lock_sha256"] = LOCK
-        report["core_update_launcher_sha256"] = LAUNCHER
+        report["dependency_lock_sha256"] = new_core["dependency_lock_sha256"]
+        report["core_update_launcher_sha256"] = new_core["core_update_launcher_sha256"]
         entries = {x["module_id"]: x for x in new_index["modules"]}
         baseline_entries = {x["module_id"]: x for x in old_index["modules"]}
         installed, contents = {}, {}
         for name in sorted(old):
             a, b = old[name], new[name]
-            require(a == b and baseline_entries[name]["archive"] == entries[name]["archive"],
-                    f"Original installed manifest/ZIP not preserved: {name}")
+            if contract.module_content_digest(a) == contract.module_content_digest(b):
+                require(a == b and baseline_entries[name]["archive"] == entries[name]["archive"],
+                        f"Original unchanged manifest/ZIP not preserved: {name}")
             installed[name] = contract.manifest_digest(a)
             contents[name] = contract.module_content_digest(a)
             new_digest = contract.module_content_digest(b)
@@ -135,22 +150,33 @@ def main():
                 "same_content": contents[name] == new_digest, "changed_fields": changed_fields,
                 "changed_file_count": len(differences), "changed_files": differences[:100],
                 "archive_bytes": entries[name]["archive"]["bytes"]})
-        require(all(x["same_content"] for x in report["modules"]), "Actual module content changed; do not publish")
+        changed = {row["module_id"] for row in report["modules"] if not row["same_content"]}
         names = sorted(old)
         checked = 0
         for mask in range(1 << len(names)):
             subset = {name for i, name in enumerate(names) if mask & (1 << i)}
             if any(not set(old[name]["requires"]) <= subset for name in subset):
                 continue
-            require(not old_updater._required_module_updates(new_index, {name: installed[name] for name in subset}),
-                    f"1.0.42 client would redownload a module: {sorted(subset)}")
+            # Independently compute expected changed installed roots plus their missing target dependencies.
+            expected = set(changed & subset)
+            queue = list(expected)
+            while queue:
+                for dep in new[queue.pop()]["requires"]:
+                    if dep not in expected and (dep not in subset or dep in changed):
+                        expected.add(dep)
+                        queue.append(dep)
+            old_plan = old_updater._required_module_updates(new_index, {n: installed[n] for n in subset})
             required = updater._required_module_updates(new_index,
-                {name: installed[name] for name in subset}, {name: contents[name] for name in subset})
-            require(not required, f"Unexpected module downloads: {sorted(subset)} -> {required}")
+                {n: installed[n] for n in subset}, {n: contents[n] for n in subset})
+            require(set(required) == set(old_plan) == expected,
+                    f"Unexpected selected modules for {sorted(subset)}: {required} / {old_plan}")
             checked += 1
         report["dependency_closed_install_sets_checked"] = checked
-        report["old_and_new_clients_select_no_module_archives"] = True
-        report["required_module_download_bytes"] = 0
+        report["old_and_new_clients_select_no_module_archives"] = not changed
+        report["changed_modules"] = sorted(changed)
+        report["required_module_download_count"] = len(changed)
+        report["selection_verified"] = True
+        report["required_module_download_bytes"] = sum(entries[n]["archive"]["bytes"] for n in changed)
         report["core_download_bytes"] = new_index["core"]["archive"]["bytes"]
         report["status"] = "PASS"
     except Exception as error:

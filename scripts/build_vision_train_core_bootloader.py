@@ -2,6 +2,8 @@
 
 import argparse
 import json
+import hashlib
+import re
 import os
 from pathlib import Path
 import shutil
@@ -31,16 +33,35 @@ def selectOriginalAdmission(baseline: Path, binary: Path, receipt: dict) -> None
   rejectLinks(original)
   rejectLinks(proof)
   old = json.loads(proof.read_text(encoding='utf-8'))
-  if (old.get('bootloader_sha256') != PREVIEW_1042_BOOTLOADER_SHA256
-      or fileHash(original) != PREVIEW_1042_BOOTLOADER_SHA256
+  originPath = baseline / 'release-source.json'
+  if originPath.exists():
+    from vision_train_modular_reuse import readJson
+    origin = readJson(originPath)
+    indexPath = baseline / 'source-module-index.json'
+    index, core = readJson(indexPath), readJson(baseline / 'source-build-summary.json')['core']
+    encoded = (json.dumps(core, sort_keys=True, separators=(',', ':'), allow_nan=False) + '\n').encode()
+    expected = core['admission_bootloader_sha256']
+    if (origin.get('repository') != 'jsdfhasuh/emo-vision-train-release'
+        or fileHash(indexPath) != origin.get('index_sha256')
+        or hashlib.sha256(encoded).hexdigest() != index['core']['manifest_sha256']
+        or not re.fullmatch('[a-f0-9]{64}', expected)
+        or core['core_update_launcher_sha256'] != old.get('upgrade_launcher_sha256')):
+      raise BuildConfigError('Release admission proof differs from indexed Core')
+    provenance = {'admission_reused_from_release': {k: origin[k] for k in ('release_id','tag','index_sha256')}}
+  else:
+    # Explicit historical artifact mode only; this fixed legacy pin never selects a current release.
+    expected = PREVIEW_1042_BOOTLOADER_SHA256
+    provenance = {'admission_reused_from_run': 46133440850}
+  if (old.get('bootloader_sha256') != expected
+      or fileHash(original) != expected
       or any(key not in old or old[key] != receipt[key] for key in ADMISSION_CONTRACT)):
     raise BuildConfigError('Original Preview admission binary or guarded source contract differs')
   rebuilt = receipt['bootloader_sha256']
   shutil.copyfile(original, binary)
-  if fileHash(binary) != PREVIEW_1042_BOOTLOADER_SHA256:
+  if fileHash(binary) != expected:
     raise BuildConfigError('Selected Preview admission binary differs after copy')
-  receipt.update(bootloader_sha256=PREVIEW_1042_BOOTLOADER_SHA256,
-                 fresh_bootloader_sha256=rebuilt, admission_reused_from_run=46133440850)
+  receipt.update(bootloader_sha256=expected,
+                 fresh_bootloader_sha256=rebuilt, **provenance)
 
 
 def buildLauncher(output: Path) -> dict:

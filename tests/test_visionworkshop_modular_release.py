@@ -174,6 +174,7 @@ class ModularPreviewReleaseTests(unittest.TestCase):
       install_guide=self.guide,
       output=self.output,
       baseline_index=getattr(self, 'baseline_index', None),
+      baseline_dir=getattr(self, 'baseline_dir', None),
     ))
 
   def test_prepares_versioned_preview_assets_only_after_all_identity_checks(self):
@@ -265,6 +266,84 @@ class ModularPreviewReleaseTests(unittest.TestCase):
     content = archive.read_bytes()
     archive.write_bytes(content[:-1] + bytes([content[-1] ^ 1]))
     with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
+      self._prepare()
+
+  def _sparse_release(self, *, changed=False):
+    idx, artifact = self._stage_one_reused_module()
+    baseline = json.loads(self.baseline_index.read_bytes())
+    if changed:
+      baseline['modules'][1]['manifest_sha256'] = '9' * 64
+      self._write_json(self.baseline_index, baseline)
+    pin = {'release_tag': 'v1.0.41-preview.3', 'release_id': 97, 'index_sha256': self._digest(self.baseline_index)}
+    self.baseline_dir = self.root / 'origin'
+    normalized = {'tag': pin['release_tag'], 'release_id': 97, 'index_sha256': pin['index_sha256']}
+    self._write_json(self.baseline_dir / 'release-source.json', normalized)
+    self.request['reuse_baseline'] = pin
+    self._write_json(self.request_path, self.request)
+    files = list(artifact.iterdir())
+    (self.baseline_dir / 'modules').mkdir()
+    for file in files:
+      file.rename(self.baseline_dir / 'modules' / file.name)
+    artifact.rmdir()
+    index = json.loads(idx.read_bytes())
+    for which in ('modular-build-summary.json', 'modular-product-summary.json'):
+      path, = self.artifacts.rglob(which)
+      summary = json.loads(path.read_bytes())
+      rec = summary['module_reuse']['files'][0]
+      rec['source_release'] = {**normalized, 'repository': self.request['release_repo']}
+      if which == 'modular-build-summary.json':
+        row = next(m for m in summary['module_archives'] if m['module_id'] == rec['module_id'])
+        row['reuse_from'] = rec
+        summary['module_transfers'] = {'reused': [rec['module_id']],
+                                      'rebuilt': [r['module_id'] for r in index['modules'] if r['module_id'] != rec['module_id']]}
+      self._write_json(path, summary)
+    path, = self.artifacts.rglob('native-preview-upgrade.json')
+    native = json.loads(path.read_bytes())
+    native.update(changed_modules=[baseline['modules'][1]['module_id']] if changed else [], module_archive_requests=int(changed))
+    self._write_json(path, native)
+
+  def test_sparse_release_recovers_unchanged_zip_and_accepts_measured_changed_module(self):
+    self._sparse_release(changed=True)
+    self.assertEqual(self._prepare()['status'], 'READY')
+    self.assertEqual((self.output / 'runtime.torch-1.0.41.zip').read_bytes(),
+                     (self.baseline_dir / 'modules/runtime.torch-1.0.41.zip').read_bytes())
+    self.assertTrue((self.output / 'runtime.ort-1.0.42.zip').is_file())
+
+  def test_sparse_release_cannot_substitute_baseline_zip_for_required_rebuild(self):
+    self._sparse_release()
+    path, = self.artifacts.rglob('runtime.ort-1.0.42.zip')
+    path.rename(self.baseline_dir / 'modules' / path.name)
+    with self.assertRaisesRegex(ValueError, 'Expected exactly one'):
+      self._prepare()
+
+  def test_sparse_release_refuses_different_registered_release(self):
+    self._sparse_release()
+    path = self.baseline_dir / 'release-source.json'
+    rec = json.loads(path.read_bytes())
+    rec['release_id'] += 1
+    self._write_json(path, rec)
+    with self.assertRaisesRegex(ValueError, 'reviewed Release'):
+      self._prepare()
+
+  def test_sparse_release_refuses_core_with_changed_abi(self):
+    self._sparse_release()
+    idx = json.loads(self.baseline_index.read_bytes())
+    idx['python']['abi'] = 'cp313'
+    self._write_json(self.baseline_index, idx)
+    digest = self._digest(self.baseline_index)
+    self.request['reuse_baseline']['index_sha256'] = digest
+    self._write_json(self.request_path, self.request)
+    source = self.baseline_dir / 'release-source.json'
+    self._write_json(source, dict(json.loads(source.read_bytes()), index_sha256=digest))
+    with self.assertRaisesRegex(ValueError, 'contract differs'):
+      self._prepare()
+
+  def test_standalone_must_not_conceal_reused_records(self):
+    path, = self.artifacts.rglob('modular-build-summary.json')
+    summary = json.loads(path.read_bytes())
+    summary['module_reuse']['files'] = [{'module_id': 'runtime.torch'}]
+    self._write_json(path, summary)
+    with self.assertRaisesRegex(ValueError, 'undeclared baseline'):
       self._prepare()
 
   def test_rejects_any_failed_product_case(self):
