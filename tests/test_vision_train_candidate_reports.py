@@ -53,6 +53,22 @@ class CandidateReportTests(unittest.TestCase):
           product.checkCase(executable, 'yolo', Path(directory), 'yolo-full',
                             {}, core, identity)
 
+  def test_transfer_bytes_and_release_asset_provenance_are_bounded_in_both_receipts(self):
+    release = {'release_id': 11, 'tag': 'v0.0.2-preview.1', 'index_sha256': 'a' * 64}
+    asset = {'id': 21, 'name': 'one.zip', 'size': 98, 'digest': 'sha256:' + 'e' * 64}
+    receipt = {'source_release': dict(release, url='do-not-log'),
+               'release_asset': dict(asset, url='do-not-log')}
+    transfers = {'rebuilt': ['runtime.two'], 'reused': ['runtime.one'], 'upload_bytes': 55, 'reused_bytes': 98}
+    source = {'module_transfers': transfers, 'module_reuse': {'files': [receipt]},
+              'module_archives': [{'module_id': 'runtime.one', 'reuse_from': receipt}]}
+    result = reports.buildProjection(source)
+    self.assertEqual(result['module_transfers'], transfers)
+    compact = {'source_release': release, 'release_asset': asset}
+    self.assertEqual(result['module_archives'][0]['reuse_from'], compact)
+    self.assertEqual(result['module_reuse']['files'], [compact])
+    self.assertNotIn('do-not-log', json.dumps(result))
+    self.assertIn('url', source['module_archives'][0]['reuse_from']['release_asset'])
+
   def roots(self, directory):
     root = Path(directory).resolve()
     build, product = root / 'build', root / 'product'

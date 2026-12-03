@@ -100,43 +100,40 @@ class WorkflowSafetyTests(unittest.TestCase):
           else:
             self.assertEqual(job.get('permissions', data['permissions']), {'contents': 'read'})
 
-  def test_candidate_reuse_read_token_is_scoped_to_explicit_artifact_download(self) -> None:
+  def test_candidate_reuse_uses_only_exact_published_release_without_credentials(self) -> None:
     data, events = loadWorkflow('visionworkshop-modular-candidate.yml')
     job = data['jobs']['windows-modular-candidate']
     self.assertNotIn('GH_TOKEN', data.get('env', {}))
     self.assertNotIn('GH_TOKEN', job.get('env', {}))
-    downloads = [step for step in getSteps(data) if 'GH_TOKEN' in step.get('env', {})]
-    self.assertEqual(len(downloads), 1)
-    self.assertEqual(downloads[0]['env']['GH_TOKEN'], '${{ github.token }}')
-    self.assertEqual(downloads[0]['if'], "${{ env.REUSE_RUN_ID != '' }}")
-    self.assertIn('packager/scripts/prepare_vision_train_module_reuse.py', downloads[0]['run'])
-    self.assertEqual(events['workflow_dispatch']['inputs']['reuse_run_id']['default'], '')
-    self.assertEqual(events['push']['paths'], [
-      'ci/visionworkshop-modular-candidate.json',
-    ])
+    steps = getSteps(data)
+    self.assertFalse([step for step in steps if 'GH_TOKEN' in step.get('env', {})])
+    download, = [step for step in steps if 'vision_train_modular_release_origin' in step.get('run', '')]
+    self.assertEqual(download['if'], "${{ env.BASELINE_RELEASE_TAG != '' }}")
+    self.assertNotIn('secrets.', str(download))
+    self.assertIn('--index-sha256 $env:BASELINE_INDEX_SHA', download['run'])
+    self.assertNotIn('actions/artifacts/', str(steps))
+    self.assertEqual(events['workflow_dispatch']['inputs']['baseline_release_tag']['default'], '')
+    self.assertEqual(events['push']['paths'], ['ci/visionworkshop-modular-candidate.json'])
 
   def test_guarded_candidate_can_rebuild_modules_without_archive_reuse(self) -> None:
-    # A changed vendor/dependency lock invalidates old module manifests; guarded
-    # Core construction must still be available while rebuilding the full module set.
     data, events = loadWorkflow('visionworkshop-modular-candidate.yml')
     self.assertIs(events['workflow_dispatch']['inputs']['guarded_core']['default'], False)
     request = json.loads((ROOT / 'ci/visionworkshop-modular-candidate.json').read_text(encoding='utf-8'))
     self.assertIs(request['guarded_core'], True)
-    self.assertEqual(events['workflow_dispatch']['inputs']['reuse_run_id']['default'], '')
-    self.assertEqual(events['workflow_dispatch']['inputs']['reuse_run_attempt']['default'], '1')
-    self.assertEqual((request['reuse_run_id'], request['reuse_run_attempt']), ('46133440850', '1'))
+    self.assertRegex(request['reuse_baseline']['release_tag'], r'^v[0-9]+[.][0-9]+[.][0-9]+')
+    self.assertRegex(request['reuse_baseline']['index_sha256'], r'^[0-9a-f]{64}$')
     native, = [step for step in getSteps(data) if 'verify_visionworkshop_native_preview_upgrade.py run' in step.get('run', '')]
-    self.assertIn("env.REUSE_RUN_ID == '46133440850'", native['if'])
+    self.assertIn("env.BASELINE_RELEASE_TAG != ''", native['if'])
     self.assertNotIn('env', native)
     self.assertNotIn('continue-on-error', native)
     self.assertIn('--reuse modular-reuse --output modular-upgrade-acceptance', native['run'])
-    self.assertEqual((request['core_version'], request['max_core_version'], request['build_id']),
-                     ('1.0.43', '1.1.0', '1.0.43+preview1'))
+    self.assertIn('--baseline-index modular-reuse/source-module-index.json', native['run'])
+    self.assertIn('--old-core modular-reuse/source-core.zip', native['run'])
     inputs = events['workflow_dispatch']['inputs']
     for name in ('core_version', 'max_core_version', 'build_id'):
       self.assertIs(inputs[name]['required'], True)
     validate, = [step['run'] for step in getSteps(data) if step.get('name') == 'Validate exact application source input']
-    self.assertNotIn('$guardedCore -and -not $env:REUSE_RUN_ID', validate)
+    self.assertNotIn('$guardedCore -and -not $baselineTag', validate)
     self.assertIn('CORE_VERSION=$env:CORE_VERSION', validate)
     self.assertIn('MAX_CORE_VERSION=$env:MAX_CORE_VERSION', validate)
     self.assertIn('BUILD_ID=$env:BUILD_ID', validate)
@@ -144,9 +141,8 @@ class WorkflowSafetyTests(unittest.TestCase):
                       if step.get('name') == 'Verify Core version matches the application version']
     self.assertIn('source/app_version.py', version_check)
     self.assertIn('$appVersion -ne $env:CORE_VERSION', version_check)
-    self.assertIn("if ($env:REUSE_RUN_ID) { $reuseArgs = @('--reuse-root', 'modular-reuse') }",
-                  next(step['run'] for step in getSteps(data) if step.get('id') == 'build-candidate'))
     build, = [step['run'] for step in getSteps(data) if step.get('id') == 'build-candidate']
+    self.assertIn("if ($env:BASELINE_RELEASE_TAG) { $reuseArgs = @('--reuse-root', 'modular-reuse') }", build)
     self.assertIn('build_vision_train_core_bootloader.py', build)
     self.assertIn('--core-version $env:CORE_VERSION', build)
     self.assertIn('--max-core-version $env:MAX_CORE_VERSION', build)
@@ -233,10 +229,17 @@ class WorkflowSafetyTests(unittest.TestCase):
     self.assertEqual(len(module_uploads), 13)
     self.assertLess(build_uploads[0], actual[0])
     self.assertTrue(all(index < actual[0] for index in module_uploads))
-    self.assertTrue(all(
-      steps[index]['if'] == "${{ !cancelled() && steps.build-candidate.outcome == 'success' }}"
-      for index in module_uploads
-    ))
+    for index in module_uploads:
+      step = steps[index]
+      prefix = "!cancelled() && steps.build-candidate.outcome == 'success'"
+      if ' offline candidate' in step['name']:
+        module = step['name'].removeprefix('Upload ').split(' ')[0]
+        self.assertEqual(step['if'], "${{ " + prefix +
+                         f" && contains(fromJSON(steps.build-candidate.outputs.rebuilt_modules), '{module}')"
+                         + " }}")
+        self.assertEqual(step['with']['if-no-files-found'], 'error')
+      else:
+        self.assertEqual(step['if'], "${{ " + prefix + " }}")
     self.assertLess(actual[0], logging[0])
     self.assertLess(logging[0], product_uploads[0])
     self.assertEqual(steps[build_uploads[0]]['if'], "${{ !cancelled() }}")
@@ -396,7 +399,9 @@ class WorkflowSafetyTests(unittest.TestCase):
     self.assertLess(steps.index(bind), steps.index(create_draft))
     self.assertIn('.run_attempt == $attempt and .head_sha == $head', bind['run'])
     self.assertIn('verified-request.json', bind['run'])
-    self.assertIn('old_and_new_clients_select_no_module_archives', bind['run'])
+    self.assertIn('.selection_verified == true', bind['run'])
+    self.assertIn('.baseline_release.index_sha256 == $index_sha', bind['run'])
+    self.assertIn('.changed_modules', bind['run'])
     self.assertIn('asset.get("digest") != "sha256:" + digest', verify_draft['run'])
     self.assertIn('isDraft', verify_draft['run'])
     self.assertIn('expected-release-assets.txt', verify_draft['run'])
@@ -429,15 +434,17 @@ class WorkflowSafetyTests(unittest.TestCase):
     self.assertNotIn('env', data['jobs']['preflight-preview'])
     self.assertEqual([step['name'] for step in token_steps], [
       'Verify exact successful candidate and download original artifacts',
-      'Download exact original 1.0.42 evidence only',
     ])
     for step in token_steps:
       self.assertEqual(step['env']['GH_TOKEN'], '${{ github.token }}')
       self.assertNotIn('secrets.', str(step))
-    download, baseline_download = token_steps
+    download, = token_steps
     self.assertEqual(download['env']['RUN_ID'], '${{ steps.request.outputs.candidate_run_id }}')
     self.assertIn('gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY"', download['run'])
-    self.assertIn('gh run download 46133440850 --repo "$GITHUB_REPOSITORY"', baseline_download['run'])
+    baseline_download, = [step for step in steps if step.get('id') == 'baseline']
+    self.assertIn('vision_train_modular_release_origin.py --request', baseline_download['run'])
+    self.assertNotIn('GH_TOKEN', str(baseline_download))
+    self.assertNotIn('46133440850', text)
     checkouts = [step for step in steps if step.get('uses', '').startswith('actions/checkout@')]
     self.assertEqual(len(checkouts), 4)
     for step in checkouts:
@@ -446,13 +453,13 @@ class WorkflowSafetyTests(unittest.TestCase):
     source_checkout, old_checkout = [step for step in checkouts if 'token' in step['with']]
     for step, ref, path in (
         (source_checkout, '${{ steps.request.outputs.app_sha }}', 'candidate-app'),
-        (old_checkout, '59230ee4e6fb68557a6fdb382826568b5d541fec', 'baseline-app')):
+        (old_checkout, '${{ steps.baseline.outputs.app_sha }}', 'baseline-app')):
       self.assertEqual(step['with']['repository'], 'jsdfhasuh/emo-vision-train')
       self.assertEqual(step['with']['ref'], ref)
       self.assertEqual(step['with']['path'], path)
       self.assertEqual(step['with']['token'], '${{ secrets.SOURCE_REPO_TOKEN || github.token }}')
     self.assertEqual(text.count('secrets.'), 2)
-    self.assertEqual(text.count('GH_TOKEN:'), 2)
+    self.assertEqual(text.count('GH_TOKEN:'), 1)
     self.assertLess(steps.index(source_checkout), steps.index(download))
     self.assertIn('prepare_visionworkshop_modular_release.py', text)
     self.assertIn('sha256sum --check SHA256SUMS.txt', text)

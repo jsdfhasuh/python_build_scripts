@@ -59,13 +59,21 @@ def readProcessOutput(root, relative):
   return identity, value
 
 
-def reuseProjection(value):
-  result = common.selected(value, ('enabled',))
-  result['files'] = [common.selected(item, (
+def reuseFileProjection(item):
+  receipt = common.selected(item, (
     'status', 'module_id', 'archive_bytes_unchanged', 'manifest_bytes_unchanged',
     'manifest_sha256', 'payload_files_verified', 'source_run', 'source_artifact',
     'source_build', 'target_core_build', 'source_product_acceptance', 'scope'))
-    for item in value.get('files', [])]
+  if 'source_release' in item:
+    receipt['source_release'] = common.selected(item['source_release'], ('release_id', 'tag', 'index_sha256'))
+  if 'release_asset' in item:
+    receipt['release_asset'] = common.selected(item['release_asset'], ('id', 'name', 'size', 'digest'))
+  return receipt
+
+
+def reuseProjection(value):
+  result = common.selected(value, ('enabled',))
+  result['files'] = [reuseFileProjection(item) for item in value.get('files', [])]
   return result
 
 
@@ -74,6 +82,13 @@ def buildProjection(value):
     'scope', 'error', 'traceback', 'elapsed_seconds', 'core_archive', 'module_archives',
     'core_sha256', 'core_bytes', 'module_index', 'release_gate', 'compatibility_findings',
     'unique_python_files', 'source', 'packager', 'profile_sha256', 'module_builds'))
+  if 'module_transfers' in value:
+    result['module_transfers'] = common.selected(value['module_transfers'],
+        ('rebuilt', 'reused', 'upload_bytes', 'reused_bytes'))
+  if 'module_archives' in result:
+    result['module_archives'] = [
+        dict(item, reuse_from=reuseFileProjection(item['reuse_from'])) if item.get('reuse_from') else item
+        for item in result['module_archives']]
   result['core'] = common.selected(value.get('core', {}), (
     'type', 'protocol_version', 'module_api', 'version', 'python', 'build',
     'dependency_lock_sha256', 'catalog'))

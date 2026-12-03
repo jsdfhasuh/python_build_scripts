@@ -49,6 +49,7 @@ def exact_file(root: Path, name: str) -> Path:
 
 
 def verify_file(path: Path, descriptor: dict, label: str) -> None:
+    require(path.is_file() and not path.is_symlink(), f"{label} not a regular file")
     require(path.stat().st_size == descriptor.get("bytes"), f"{label} byte count mismatch")
     require(sha256_file(path) == descriptor.get("sha256"), f"{label} SHA-256 mismatch")
 
@@ -92,7 +93,9 @@ def prepare(args: argparse.Namespace) -> dict:
     require(re.fullmatch(semver, max_version) is not None, "Invalid maximum Core version")
     require(tuple(map(int, version.split("."))) < tuple(map(int, max_version.split("."))),
             "Core compatibility interval must be nonempty")
-    require(request["tag_name"] == f"v{version}-preview.1", "Preview tag does not match Core version")
+    preview = re.fullmatch(r"v" + re.escape(version) + r"-preview\.([1-9][0-9]*)", request["tag_name"])
+    require(preview is not None and request["build_id"] == f"{version}+preview{preview[1]}",
+            "Preview tag or build does not match Core version")
     require(isinstance(request["release_title"], str) and request["release_title"].strip(),
             "Release title is required")
     require(request["release_repo"] == "jsdfhasuh/emo-vision-train-release",
@@ -131,16 +134,34 @@ def prepare(args: argparse.Namespace) -> dict:
     reused = reuse.get("enabled")
     require(type(reused) is bool and reused == ("reuse_baseline" in request),
             "Candidate reuse must match the reviewed release request")
+    if not reused:
+        require(not reuse.get("files") and not build.get("module_transfers", {}).get("reused")
+                and not any(row.get("reuse_from") for row in build.get("module_archives", [])),
+                "Standalone build must not contain undeclared baseline/reuse provenance")
     baseline_modules, reuse_records = {}, {}
     if reused:
-        require(isinstance(baseline, dict) and set(baseline) == {"run_id", "run_attempt", "index_sha256"}
-                and all(type(baseline[k]) is int and baseline[k] > 0 for k in ("run_id", "run_attempt"))
-                and isinstance(baseline["index_sha256"], str)
-                and re.fullmatch(r"[0-9a-f]{64}", baseline["index_sha256"]) is not None,
-                "Invalid reviewed reuse baseline")
+        release_source = (isinstance(baseline, dict) and set(baseline) in (
+            {"release_tag", "index_sha256"}, {"release_tag", "release_id", "index_sha256"})
+            and ("release_id" not in baseline or (type(baseline["release_id"]) is int and baseline["release_id"] > 0))
+            and isinstance(baseline["release_tag"], str)
+            and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-preview\.[1-9][0-9]*)?", baseline["release_tag"]))
+        historic = (isinstance(baseline, dict) and set(baseline) == {"run_id", "run_attempt", "index_sha256"}
+                    and all(type(baseline[k]) is int and baseline[k] > 0 for k in ("run_id", "run_attempt")))
+        require((release_source or historic) and isinstance(baseline["index_sha256"], str)
+                and re.fullmatch(r"[0-9a-f]{64}", baseline["index_sha256"]), "Invalid reviewed reuse baseline")
         baseline_path = getattr(args, "baseline_index", None)
         require(baseline_path is not None and sha256_file(baseline_path) == baseline["index_sha256"],
                 "Reviewed reuse baseline index SHA-256 mismatch")
+        if release_source:
+            origin_dir = getattr(args, "baseline_dir", None)
+            require(origin_dir is not None, "Pinned baseline module directory required")
+            origin = read_json(origin_dir / "release-source.json")
+            bound_release = {"repository": request["release_repo"], "tag": baseline["release_tag"],
+                             "release_id": origin.get("release_id"), "index_sha256": baseline["index_sha256"]}
+            require(type(bound_release["release_id"]) is int and bound_release["release_id"] > 0
+                    and baseline.get("release_id", bound_release["release_id"]) == bound_release["release_id"]
+                    and all(origin.get(k) == bound_release[k] for k in ("tag", "index_sha256")),
+                    "Fetched baseline does not match reviewed Release")
         old_index = read_json(baseline_path)
         require(all(old_index.get(k) == index.get(k) for k in
                     ("schema_version", "type", "protocol_version", "module_api", "python", "dependency_lock_sha256")),
@@ -149,7 +170,7 @@ def prepare(args: argparse.Namespace) -> dict:
         baseline_modules = {item.get("module_id"): item for item in old_modules}
         records = reuse.get("files", [])
         reuse_records = {item.get("module_id"): item for item in records}
-        require(len(baseline_modules) == len(old_modules) == 11 and len(reuse_records) == len(records) > 0,
+        require(len(baseline_modules) == len(old_modules) == 11 and len(reuse_records) == len(records),
                 "Invalid baseline catalog or candidate reuse evidence")
 
     require(index.get("type") == "visionworkshop-module-index" and index.get("schema_version") == 1,
@@ -210,6 +231,10 @@ def prepare(args: argparse.Namespace) -> dict:
             "module_count": 11, "post_restart_checks": 2, "module_archive_requests": 0,
             "core_download_bytes": core_descriptor["bytes"],
         }
+        if release_source:
+            changed = sorted(e["module_id"] for e in index["modules"] if
+                             e["manifest_sha256"] != baseline_modules[e["module_id"]]["manifest_sha256"])
+            expected_native.update(changed_modules=changed, module_archive_requests=len(changed))
         require(all(type(native.get(key)) is type(expected) and native[key] == expected
                     for key, expected in expected_native.items()),
                 "Original Windows Core upgrade evidence does not match this candidate")
@@ -267,8 +292,9 @@ def prepare(args: argparse.Namespace) -> dict:
                     and receipt.get("manifest_sha256") == old.get("manifest_sha256")
                     and receipt.get("source_build") == old.get("build")
                     and receipt.get("target_core_build") == expected_identity
-                    and source_run.get("id") == baseline["run_id"]
-                    and source_run.get("run_attempt") == baseline["run_attempt"]
+                    and ((release_source and receipt.get("source_release") == bound_release)
+                         or (historic and source_run.get("id") == baseline["run_id"]
+                             and source_run.get("run_attempt") == baseline["run_attempt"]))
                     and build_record.get("reuse_from") == receipt,
                     f"{module_id} reuse receipt does not bind the reviewed original")
         else:
@@ -285,8 +311,24 @@ def prepare(args: argparse.Namespace) -> dict:
         name = descriptor.get("name")
         require(isinstance(name, str) and name == f"{module_id}-{real_module['version']}.zip",
                 f"{module_id} archive name does not match module version")
-        module_artifact = artifact_dir(args.artifacts_root, f"visionworkshop-module-{module_id}", run_id, attempt)
-        copy_verified(exact_file(module_artifact, name), output / name, descriptor, f"{module_id} archive")
+        expected_artifact = args.artifacts_root / f"visionworkshop-module-{module_id}-{run_id}-{attempt}"
+        if reused and release_source:
+            transfer = build.get("module_transfers", {})
+            rebuilt_ids, reused_ids = transfer.get("rebuilt", []), transfer.get("reused", [])
+            require(isinstance(rebuilt_ids, list) and isinstance(reused_ids, list)
+                    and len(set(rebuilt_ids + reused_ids)) == len(rebuilt_ids) + len(reused_ids)
+                    and set(rebuilt_ids + reused_ids) == set(module_ids)
+                    and set(reused_ids) == set(reuse_records), "Incomplete candidate module transfer inventory")
+            if module_id in reused_ids:
+                require(not expected_artifact.exists(), "Unexpected redundant candidate module artifact")
+                origin_dir = getattr(args, "baseline_dir", None)
+                require(origin_dir is not None, "Pinned baseline module directory required")
+                source_file = origin_dir / "modules" / name
+            else:
+                source_file = exact_file(expected_artifact, name)
+        else:
+            source_file = exact_file(expected_artifact, name)
+        copy_verified(source_file, output / name, descriptor, f"{module_id} archive")
 
     shutil.copy2(index_path, output / "module-index.json")
     verify_file(output / "module-index.json",
@@ -322,7 +364,7 @@ def prepare(args: argparse.Namespace) -> dict:
     (output / "visionworkshop-modular-release-identity.json").write_text(
         json.dumps(identity, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    notes = f"""# VisionWorkshop {version} Preview 1
+    notes = f"""# VisionWorkshop {version} Preview {preview[1]}
 
 这是协议 4 的模块化预览版，供用户进行独立安装和现场验收；**不是生产资格认证或正式稳定版**。
 
@@ -385,6 +427,7 @@ def main() -> int:
     parser.add_argument("--request", type=Path, required=True)
     parser.add_argument("--install-guide", type=Path, required=True)
     parser.add_argument("--baseline-index", type=Path)
+    parser.add_argument("--baseline-dir", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     result = prepare(args)

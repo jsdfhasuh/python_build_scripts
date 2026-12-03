@@ -94,7 +94,9 @@ jobs:
               if run.get(key) != value:
                   raise SystemExit(f"Candidate run {key} mismatch: {run.get(key)!r}")
           PY
-          for path in .github/workflows/visionworkshop-modular-candidate.yml scripts/verify_visionworkshop_native_preview_upgrade.py scripts/prepare_visionworkshop_modular_release.py; do
+          for path in .github/workflows/visionworkshop-modular-candidate.yml \
+            scripts/verify_visionworkshop_native_preview_upgrade.py scripts/prepare_visionworkshop_modular_release.py \
+            vision_train_modular_index.py vision_train_modular_release_origin.py vision_train_modular_reuse.py; do
             remote_blob=$(gh api "repos/$GITHUB_REPOSITORY/contents/$path?ref=$CANDIDATE_BUILDER_SHA" --jq .sha)
             test "$remote_blob" = "$(git hash-object "$path")"
           done
@@ -142,17 +144,32 @@ jobs:
               .head_branch == "test/visionworkshop-modular-loader" and
               .path == ".github/workflows/visionworkshop-modular-preview-preflight.yml" and
               .status == "completed" and .conclusion == "success"' >/dev/null
-          for path in .github/workflows/visionworkshop-modular-preview-preflight.yml scripts/verify_visionworkshop_preview_upgrade.py; do
+          for path in .github/workflows/visionworkshop-modular-preview-preflight.yml \
+            scripts/verify_visionworkshop_preview_upgrade.py vision_train_modular_release_origin.py; do
             remote_blob=$(gh api "repos/$GITHUB_REPOSITORY/contents/$path?ref=$head" --jq .sha)
             test "$remote_blob" = "$(git hash-object "$path")"
           done
           gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name "visionworkshop-modular-preview-preflight-$run_id-$attempt" --dir "$RUNNER_TEMP/verified-preflight"
           proof="$RUNNER_TEMP/verified-preflight"
           cmp <(jq -S . "$proof/verified-request.json") <(jq -S . ci/visionworkshop-modular-release-request.json)
-          jq -e --argjson run "$CANDIDATE_RUN_ID" --argjson attempt "$CANDIDATE_RUN_ATTEMPT" --arg app "$APP_SHA" --arg builder "$CANDIDATE_BUILDER_SHA" '
-            .status == "PASS" and .candidate_run == $run and .candidate_attempt == $attempt and
-            .app_sha == $app and .builder_sha == $builder and .required_module_download_bytes == 0 and
-            .old_and_new_clients_select_no_module_archives == true' "$proof/upgrade-content-comparison.json" >/dev/null
+          comparison="$proof/upgrade-content-comparison.json"
+          jq -e --argjson run "$CANDIDATE_RUN_ID" --argjson attempt "$CANDIDATE_RUN_ATTEMPT" \
+            --arg app "$APP_SHA" --arg builder "$CANDIDATE_BUILDER_SHA" '
+            .candidate_run == $run and .candidate_attempt == $attempt and
+            .app_sha == $app and .builder_sha == $builder' "$comparison" >/dev/null
+          if jq -e '.reuse_baseline != null' "$proof/verified-request.json" >/dev/null; then
+            jq -e --arg release_tag "$(jq -er '.reuse_baseline.release_tag' "$proof/verified-request.json")" \
+              --arg index_sha "$(jq -er '.reuse_baseline.index_sha256' "$proof/verified-request.json")" \
+              --argjson baseline_id "$(jq -r '.reuse_baseline.release_id // null' "$proof/verified-request.json")" '
+              .status == "PASS" and .selection_verified == true and
+              .baseline_release.tag == $release_tag and .baseline_release.index_sha256 == $index_sha and
+              ($baseline_id == null or .baseline_release.release_id == $baseline_id) and
+              (.changed_modules | type == "array" and all(.[]; type == "string")) and
+              (.required_module_download_bytes | type == "number" and . >= 0)' "$comparison" >/dev/null
+          else
+            jq -e '.status == "NOT_APPLICABLE" and .reason == "standalone-no-baseline"
+                   and .selection_verified == false' "$comparison" >/dev/null
+          fi
 
       - name: Download the exact candidate artifacts
         env:
@@ -161,13 +178,23 @@ jobs:
         run: |
           gh run download "$CANDIDATE_RUN_ID" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/visionworkshop-artifacts"
 
+      - name: Retrieve the exact published baseline named in the verified preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! jq -e '.reuse_baseline != null' ci/visionworkshop-modular-release-request.json >/dev/null; then exit 0; fi
+          python -I -S -B vision_train_modular_release_origin.py --request ci/visionworkshop-modular-release-request.json \
+            --modules-only --output "$RUNNER_TEMP/visionworkshop-baseline"
+          cmp "$RUNNER_TEMP/verified-preflight/baseline-index.json" "$RUNNER_TEMP/visionworkshop-baseline/source-module-index.json"
+
       - name: Prepare and verify release assets
         shell: bash
         run: |
           set -euo pipefail
           baseline_args=()
           if jq -e '.reuse_baseline != null' ci/visionworkshop-modular-release-request.json >/dev/null; then
-            baseline_args=(--baseline-index "$RUNNER_TEMP/verified-preflight/baseline-index.json")
+            baseline_args=(--baseline-index "$RUNNER_TEMP/verified-preflight/baseline-index.json"
+                           --baseline-dir "$RUNNER_TEMP/visionworkshop-baseline")
           fi
           python -I -S -B scripts/prepare_visionworkshop_modular_release.py \
             --artifacts-root "$RUNNER_TEMP/visionworkshop-artifacts" \

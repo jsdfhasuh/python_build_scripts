@@ -119,7 +119,7 @@ def qualifyInstalledReceipt(source: dict, moduleId: str, relative: str, oldBytes
 
 
 def selectSourceStaging(source: dict, moduleId: str, freshPayload: Path, expected: dict,
-                        core: dict, destination: Path, contract, distributions: dict,
+                        core: dict, destination: Path | None, contract, distributions: dict,
                         provenance: dict, evidence: Path) -> tuple[dict, dict]:
   validateReuseCore(source, core)
   item = source['receipt']['modules'][moduleId]
@@ -132,10 +132,10 @@ def selectSourceStaging(source: dict, moduleId: str, freshPayload: Path, expecte
   declared = {row['path']: {key: row[key] for key in ('size', 'sha256')} for row in expected['files']}
   if freshFiles != declared:
     raise BuildConfigError('Fresh staging no longer matches its independently generated inventory')
-  if destination.exists():
+  if destination is not None and destination.exists():
     raise BuildConfigError('Original module staging must use a separate new directory')
-  if (destination.resolve().is_relative_to(freshPayload.resolve())
-      or freshPayload.resolve().is_relative_to(destination.resolve())):
+  if destination is not None and (destination.resolve().is_relative_to(freshPayload.resolve())
+                                  or freshPayload.resolve().is_relative_to(destination.resolve())):
     raise BuildConfigError('Original and fresh module staging must remain separate')
   receipts = []
   with zipfile.ZipFile(archivePath) as archive:
@@ -198,7 +198,8 @@ def selectSourceStaging(source: dict, moduleId: str, freshPayload: Path, expecte
       receipts.append(qualifyInstalledReceipt(source, moduleId, relative, archive.read(info),
         (freshPayload / relative).read_bytes(), record, freshFiles[relative],
         distributions, provenance, evidence))
-    destination.mkdir(parents=True)
+    if destination is not None:
+      destination.mkdir(parents=True)
     for entry in members:
       boundedLzmaMember(archive, entry)
       if entry.filename == 'module.json':
@@ -207,16 +208,23 @@ def selectSourceStaging(source: dict, moduleId: str, freshPayload: Path, expecte
       record = originalFiles[relative]
       if entry.file_size != record['size']:
         raise BuildConfigError('Source payload member size differs from the original manifest')
-      path = destination / relative
-      path.parent.mkdir(parents=True, exist_ok=True)
-      digest = hashlib.sha256()
-      with archive.open(entry) as reader, path.open('xb') as writer:
-        for chunk in iter(lambda: reader.read(1024 * 1024), b''):
-          digest.update(chunk)
-          writer.write(chunk)
-      if digest.hexdigest() != record['sha256']:
+      with archive.open(entry) as reader:
+        if destination is None:
+          # The candidate uses the authenticated ZIP itself. Verify, do not expand
+          # a duplicate multi-gigabyte staging tree just to re-read the same files.
+          actual = hashlib.file_digest(reader, 'sha256').hexdigest()
+        else:
+          path = destination / relative
+          path.parent.mkdir(parents=True, exist_ok=True)
+          digest = hashlib.sha256()
+          with path.open('xb') as writer:
+            for chunk in iter(lambda: reader.read(1024 * 1024), b''):
+              digest.update(chunk)
+              writer.write(chunk)
+          actual = digest.hexdigest()
+      if actual != record['sha256']:
         raise BuildConfigError('Original source staging member bytes changed: ' + relative)
-  if (scanFiles(destination) != originalFiles or scanFiles(freshPayload) != freshFiles
+  if ((destination is not None and scanFiles(destination) != originalFiles) or scanFiles(freshPayload) != freshFiles
       or fileHash(archivePath) != item['sha256']):
     raise BuildConfigError('Source artifact, original staging or fresh staging changed during qualification')
   selected = deepcopy(original)

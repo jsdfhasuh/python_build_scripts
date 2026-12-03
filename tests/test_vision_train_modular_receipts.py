@@ -19,9 +19,11 @@ from build_records import scanFiles
 from vision_train_module_inventory import readDistributions
 from vision_train_modular_archive import compressPackage
 from vision_train_modular_build import loadContract
+from vision_train_modular_build import moduleTransfers
 from vision_train_modular_receipts import qualifyReceiptRows
 from vision_train_modular_receipts import recordProjection
 from vision_train_modular_receipts import selectSourceStaging
+from vision_train_modular_reuse import copyVerifiedArchive
 from vision_train_modular_reuse import reuseArchive
 
 
@@ -246,6 +248,48 @@ class ReceiptArchiveTests(unittest.TestCase):
     self.assertEqual(proof['source_build'], self.core['build'])
     self.assertEqual(report['source_product_acceptance']['status'], 'FAIL')
     self.assertEqual(report['target_core_build'], self.newCore['build'])
+
+  def test_build_verifies_original_zip_without_extracting_second_staging_tree(self):
+    selected, proof = selectSourceStaging(
+      self.source, self.moduleId, self.fresh, self.expected, self.newCore, None,
+      self.contract, self.distributions, self.provenance, self.evidence)
+    evidencePath = self.root / 'out' / self.archive.name
+    package, receipt = copyVerifiedArchive(self.source, self.moduleId, selected, self.newCore, evidencePath)
+    self.assertFalse(self.selected.exists())
+    self.assertEqual(self.archive.read_bytes(), evidencePath.read_bytes())
+    self.assertEqual(receipt['payload_files_verified'], len(self.manifest['files']))
+    self.assertEqual(proof['source_manifest_sha256'], self.contract.manifest_digest(selected))
+    self.assertEqual((self.fresh / self.recordPath).read_bytes(), self.freshRecord)
+    unchanged = dict(package, module_id=self.moduleId, manifest_sha256=proof['source_manifest_sha256'])
+    new = dict(unchanged, module_id='changed', bytes=31)
+    source = self.source['receipt']['modules']
+    self.assertEqual(moduleTransfers([unchanged, new], source), {
+      'rebuilt': ['changed'], 'reused': [self.moduleId],
+      'upload_bytes': 31, 'reused_bytes': package['bytes']})
+    for key, value in [('bytes', 1), ('manifest_sha256', 'a' * 64), ('sha256', 'b' * 64)]:
+      with self.subTest(key=key), self.assertRaisesRegex(BuildConfigError, 'exact original ZIP'):
+        moduleTransfers([dict(unchanged, **{key: value}), new], source)
+    for archives in ([new], [unchanged, unchanged]):
+      with self.subTest(archives=len(archives)), self.assertRaisesRegex(BuildConfigError, 'archive set'):
+        moduleTransfers(archives, source)
+
+  def test_no_extraction_cannot_skip_corrupt_payload_bytes(self):
+    with zipfile.ZipFile(self.archive) as archive:
+      members = [(entry, archive.read(entry)) for entry in archive.infolist()]
+    with zipfile.ZipFile(self.archive, 'w') as archive:
+      for entry, data in members:
+        if entry.filename == 'payload/site-packages/example/__init__.py':
+          data = data.replace(b'1', b'2')
+        archive.writestr(entry, data)
+    item = self.source['receipt']['modules'][self.moduleId]
+    item.update(bytes=self.archive.stat().st_size, sha256=fileHash(self.archive))
+    with zipfile.ZipFile(self.archive) as archive:
+      self.source['packages'][self.moduleId]['compressed_payload_bytes'] = sum(
+        entry.compress_size for entry in archive.infolist())
+    with self.assertRaisesRegex(BuildConfigError, 'member bytes changed'):
+      selectSourceStaging(self.source, self.moduleId, self.fresh, self.expected,
+                          self.newCore, None, self.contract, self.distributions,
+                          self.provenance, self.evidence)
 
   def test_fresh_stage_cannot_pass_strict_reuse_without_original_source_selection(self):
     with self.assertRaisesRegex(BuildConfigError, 'metadata, version, compatibility or payload'):

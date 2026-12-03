@@ -234,7 +234,15 @@ def readReuseSource(root: Path, contract, expectedModules: set[str]) -> dict:
       or not re.fullmatch(r'[a-f0-9]{40}', run.get('head_sha', ''))):
     raise BuildConfigError('Reuse receipt has an invalid source run identity')
   suffix = str(run['id']) + '-' + str(run['run_attempt'])
-  selectArtifact([receipt['evidence_artifact']], 'visionworkshop-modular-evidence-' + suffix, run)
+  origin = receipt.get('release_origin')
+  if origin is None:
+    selectArtifact([receipt['evidence_artifact']], 'visionworkshop-modular-evidence-' + suffix, run)
+  else:
+    released = readJson(root / 'release-source.json')
+    if (origin.get('repository') != 'jsdfhasuh/emo-vision-train-release'
+        or origin != {k: released.get(k) for k in ('repository','tag','release_id','index_sha256')}
+        or fileHash(root / 'source-module-index.json') != origin['index_sha256']):
+      raise BuildConfigError('Release reuse receipt differs from its selected baseline')
   record = receipt['build_summary']
   if record['path'] != 'source-build-summary.json':
     raise BuildConfigError('Unexpected source build report path')
@@ -249,7 +257,7 @@ def readReuseSource(root: Path, contract, expectedModules: set[str]) -> dict:
     indexPath = root / 'source-module-index.json'
     index = readJson(indexPath)
     record = summary.get('module_index', {})
-    if (not re.fullmatch(re.escape(summary['core']['version']) + r'\+preview[1-9][0-9]*', buildId)
+    if ((origin is None and not re.fullmatch(re.escape(summary['core']['version']) + r'\+preview[1-9][0-9]*', buildId))
         or record.get('verified') is not True or indexPath.stat().st_size != record.get('bytes')
         or fileHash(indexPath) != record.get('sha256') or index.get('build') != summary['core']['build']
         or index.get('core', {}).get('manifest_sha256') != summary['core_sha256']):
@@ -293,7 +301,14 @@ def readReuseSource(root: Path, contract, expectedModules: set[str]) -> dict:
     raise BuildConfigError('Source build does not identify every original module build')
   for moduleId, item in receipt['modules'].items():
     package = packages[moduleId]
-    selectArtifact([item['artifact']], 'visionworkshop-module-' + moduleId + '-' + suffix, run)
+    if origin is None:
+      selectArtifact([item['artifact']], 'visionworkshop-module-' + moduleId + '-' + suffix, run)
+    else:
+      name = PureWindowsPath(package['path']).name
+      a = item.get('release_asset', {})
+      if (a != released['assets'].get(name) or a.get('name') != name or a.get('size') != package['bytes']
+          or a.get('digest') != 'sha256:' + package['sha256'] or type(a.get('id')) is not int):
+        raise BuildConfigError('Module differs from its original Release asset')
     expectedPath = 'modules/' + PureWindowsPath(package['path']).name
     if (item['archive_path'] != expectedPath
         or any(item[key] != package[key] for key in ('bytes', 'sha256', 'manifest_sha256'))
@@ -378,6 +393,16 @@ def reuseArchive(source: dict, moduleId: str, payload: Path, expected: dict,
       or package['compressed_payload_bytes'] != compressed
       or scanFiles(payload) != staged or fileHash(archivePath) != item['sha256']):
     raise BuildConfigError('Reusable ZIP or staged payload changed during complete verification')
+  result, report = copyVerifiedArchive(source, moduleId, original, core, destination)
+  return original, result, report, originalBytes
+
+
+def copyVerifiedArchive(source: dict, moduleId: str, original: dict,
+                        core: dict, destination: Path) -> tuple[dict, dict]:
+  """Materialize the digest-bound ZIP, after the caller verifies every member."""
+  item = source['receipt']['modules'][moduleId]
+  archivePath = source['root'] / item['archive_path']
+  package = source['packages'][moduleId]
   destination.parent.mkdir(parents=True, exist_ok=True)
   with archivePath.open('rb') as reader, destination.open('xb') as writer:
     shutil.copyfileobj(reader, writer, 1024 * 1024)
@@ -385,9 +410,11 @@ def reuseArchive(source: dict, moduleId: str, payload: Path, expected: dict,
     raise BuildConfigError('The reused output ZIP differs from its original bytes')
   report = {'status': 'PASS', 'module_id': moduleId, 'archive_bytes_unchanged': True,
             'manifest_bytes_unchanged': True, 'manifest_sha256': item['manifest_sha256'],
-            'payload_files_verified': len(staged), 'source_run': source['receipt']['source_run'],
-            'source_artifact': item['artifact'], 'source_build': original['build'],
+            'payload_files_verified': len(original['files']), 'source_run': source['receipt']['source_run'],
+            **({'source_release': source['receipt']['release_origin'], 'release_asset': item['release_asset']}
+               if 'release_origin' in source['receipt'] else {'source_artifact': item['artifact']}),
+            'source_build': original['build'],
             'target_core_build': core['build'], 'source_product_acceptance': source['receipt']['source_product_acceptance'],
             'prior_reuse': package.get('reuse_from'),
             'scope': 'Verified original ZIP bytes only; native qualification is not inherited'}
-  return original, dict(package, path=str(destination), reuse_from=report), report, originalBytes
+  return dict(package, path=str(destination), reuse_from=report), report

@@ -24,16 +24,16 @@ on:
         description: Stable package build identity, e.g. 1.0.42+preview1
         type: string
         required: true
-      reuse_run_id:
-        description: Optional completed candidate run whose exact module ZIPs will be fully reverified
+      baseline_release_tag:
+        description: Exact published Protocol 4 Release tag to reuse
         type: string
         required: false
         default: ''
-      reuse_run_attempt:
-        description: Exact attempt of the optional reusable source run
+      baseline_index_sha256:
+        description: Exact SHA-256 of that Release module-index.json
         type: string
         required: false
-        default: '1'
+        default: ''
       guarded_core:
         description: Build a protocol-4 Core with the native pre-Python startup guard
         type: boolean
@@ -71,26 +71,41 @@ jobs:
           CORE_VERSION_INPUT: ${{ inputs.core_version }}
           MAX_CORE_VERSION_INPUT: ${{ inputs.max_core_version }}
           BUILD_ID_INPUT: ${{ inputs.build_id }}
-          REUSE_RUN_INPUT: ${{ inputs.reuse_run_id }}
-          REUSE_ATTEMPT_INPUT: ${{ inputs.reuse_run_attempt }}
+          BASELINE_TAG_INPUT: ${{ inputs.baseline_release_tag }}
+          BASELINE_INDEX_INPUT: ${{ inputs.baseline_index_sha256 }}
           GUARDED_CORE_INPUT: ${{ inputs.guarded_core }}
         run: |
           $guardedCore = $false
+          $baselineTag = ''
+          $baselineIndex = ''
+          $baselineId = ''
           if ($env:CANDIDATE_EVENT -eq 'push') {
             $candidate = Get-Content packager/ci/visionworkshop-modular-candidate.json -Raw | ConvertFrom-Json
             $fields = ($candidate.PSObject.Properties.Name | Sort-Object) -join ','
-            if ($fields -notin @('app_ref,build_id,core_version,max_core_version,reuse_run_attempt,reuse_run_id','app_ref,build_id,core_version,guarded_core,max_core_version,reuse_run_attempt,reuse_run_id')) {
+            if ($fields -notin @('app_ref,build_id,core_version,guarded_core,max_core_version','app_ref,build_id,core_version,guarded_core,max_core_version,reuse_baseline')) {
               throw 'The explicit candidate request contains unexpected input fields'
             }
-            foreach ($field in @('app_ref', 'core_version', 'max_core_version', 'build_id', 'reuse_run_id', 'reuse_run_attempt')) {
+            foreach ($field in @('app_ref', 'core_version', 'max_core_version', 'build_id')) {
               if ($candidate.$field -isnot [string]) { throw 'Candidate request fields must be strings' }
             }
             $env:APP_SOURCE_REF = $candidate.app_ref
             $env:CORE_VERSION = $candidate.core_version
             $env:MAX_CORE_VERSION = $candidate.max_core_version
             $env:BUILD_ID = $candidate.build_id
-            $env:REUSE_RUN_ID = $candidate.reuse_run_id
-            $env:REUSE_RUN_ATTEMPT = $candidate.reuse_run_attempt
+            if ($candidate.PSObject.Properties['reuse_baseline']) {
+              $baseline = $candidate.reuse_baseline
+              $baselineFields = ($baseline.PSObject.Properties.Name | Sort-Object) -join ','
+              if ($baselineFields -notin @('index_sha256,release_tag','index_sha256,release_id,release_tag') -or
+                  $baseline.release_tag -isnot [string] -or $baseline.index_sha256 -isnot [string]) {
+                throw 'Baseline request has invalid fields'
+              }
+              $baselineTag = $baseline.release_tag
+              $baselineIndex = $baseline.index_sha256
+              if ($baseline.PSObject.Properties['release_id']) {
+                if (($baseline.release_id -isnot [long] -and $baseline.release_id -isnot [int]) -or $baseline.release_id -le 0) { throw 'Invalid Release ID' }
+                $baselineId = [string]$baseline.release_id
+              }
+            }
             if ($candidate.PSObject.Properties['guarded_core']) {
               if ($candidate.guarded_core -isnot [bool]) { throw 'guarded_core must be a Boolean' }
               $guardedCore = $candidate.guarded_core
@@ -100,8 +115,8 @@ jobs:
             $env:CORE_VERSION = $env:CORE_VERSION_INPUT
             $env:MAX_CORE_VERSION = $env:MAX_CORE_VERSION_INPUT
             $env:BUILD_ID = $env:BUILD_ID_INPUT
-            $env:REUSE_RUN_ID = $env:REUSE_RUN_INPUT
-            $env:REUSE_RUN_ATTEMPT = $env:REUSE_ATTEMPT_INPUT
+            $baselineTag = $env:BASELINE_TAG_INPUT
+            $baselineIndex = $env:BASELINE_INDEX_INPUT
             $guardedCore = $env:GUARDED_CORE_INPUT -eq 'true'
           } else {
             throw 'Only explicit candidate requests or workflow dispatch may start this build'
@@ -109,8 +124,10 @@ jobs:
           if ($env:APP_SOURCE_REF -notmatch '^[a-f0-9]{40}$') {
             throw 'An exact reviewed application commit is required before this candidate can build'
           }
-          if (($env:REUSE_RUN_ID -and $env:REUSE_RUN_ID -notmatch '^[1-9][0-9]*$') -or $env:REUSE_RUN_ATTEMPT -notmatch '^[1-9][0-9]*$') {
-            throw 'Optional reuse requires positive exact run and attempt numbers'
+          if (($baselineTag -ne '' -or $baselineIndex -ne '' -or $baselineId -ne '') -and
+              ($baselineTag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-preview\.[1-9][0-9]*)?$' -or
+               $baselineIndex -cnotmatch '^[0-9a-f]{64}$')) {
+            throw 'Optional reuse requires an exact Release tag and module index SHA-256'
           }
           if ($env:CORE_VERSION -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or $env:MAX_CORE_VERSION -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
             throw 'Core versions must be stable major.minor.patch values'
@@ -123,8 +140,9 @@ jobs:
           }
           "GUARDED_CORE=$($guardedCore.ToString().ToLowerInvariant())" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
           "APP_SOURCE_REF=$env:APP_SOURCE_REF" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-          "REUSE_RUN_ID=$env:REUSE_RUN_ID" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-          "REUSE_RUN_ATTEMPT=$env:REUSE_RUN_ATTEMPT" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          "BASELINE_RELEASE_TAG=$baselineTag" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          "BASELINE_INDEX_SHA=$baselineIndex" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          "BASELINE_RELEASE_ID=$baselineId" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
           "CORE_VERSION=$env:CORE_VERSION" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
           "MAX_CORE_VERSION=$env:MAX_CORE_VERSION" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
           "BUILD_ID=$env:BUILD_ID" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
@@ -310,37 +328,32 @@ jobs:
           Pop-Location
           Remove-Item Env:VISIONWORKSHOP_TEST_FONT_DIR
 
-      - name: Download and bind optional completed-run module artifacts
-        if: ${{ env.REUSE_RUN_ID != '' }}
+      - name: Retrieve the pinned published baseline without credentials
+        if: ${{ env.BASELINE_RELEASE_TAG != '' }}
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          & $env:BUILD_PYTHON packager/scripts/prepare_vision_train_module_reuse.py `
-            --run-id $env:REUSE_RUN_ID --attempt $env:REUSE_RUN_ATTEMPT --output modular-reuse
-          if ($LASTEXITCODE -ne 0) { throw 'Completed source artifacts failed provenance or byte verification' }
-          if ($env:REUSE_RUN_ID -eq '46133440850' -and $env:REUSE_RUN_ATTEMPT -eq '1') {
-            $meta = gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/15261111937" | ConvertFrom-Json
-            if ($LASTEXITCODE -ne 0 -or $meta.expired -or $meta.name -ne 'visionworkshop-core-candidate-46133440850-1' -or
-                $meta.workflow_run.id -ne 46133440850 -or $meta.workflow_run.head_sha -ne '403d4b5ff0e2e0965a48824f7e5c25946fd18a4f' -or
-                $meta.digest -ne 'sha256:060b0cdb6f4923c4b4be50f77af60eed07710334f720c78c07a2c14e31f82ccb') { throw 'Unexpected baseline Core artifact' }
-            gh run download 46133440850 --repo $env:GITHUB_REPOSITORY --name $meta.name --dir modular-old-core
-            if ($LASTEXITCODE -ne 0) { throw 'Cannot retrieve the fixed original Core' }
-          }
+          $idArg = @()
+          if ($env:BASELINE_RELEASE_ID) { $idArg = @('--release-id', $env:BASELINE_RELEASE_ID) }
+          Push-Location packager
+          try {
+            & $env:BUILD_PYTHON -m vision_train_modular_release_origin --release-tag $env:BASELINE_RELEASE_TAG `
+              --index-sha256 $env:BASELINE_INDEX_SHA --output ../modular-reuse @idArg
+            if ($LASTEXITCODE -ne 0) { throw 'Published baseline failed provenance or byte verification' }
+          } finally { Pop-Location }
 
       - name: Construct real Core and independent module ZIPs
         id: build-candidate
         shell: pwsh
         run: |
           $reuseArgs = @()
-          if ($env:REUSE_RUN_ID) { $reuseArgs = @('--reuse-root', 'modular-reuse') }
+          if ($env:BASELINE_RELEASE_TAG) { $reuseArgs = @('--reuse-root', 'modular-reuse') }
           $guardArgs = @()
           if ($env:GUARDED_CORE -eq 'true') {
             $archive = Join-Path $env:RUNNER_TEMP 'pyinstaller-6.18.0.tar.gz'
             $bootloader = Join-Path $env:RUNNER_TEMP 'visionworkshop-core-bootloader'
             Invoke-WebRequest 'https://files.pythonhosted.org/packages/9f/b8/0fe3359920b0a4e7008e0e93ff383003763e3eee3eb31a07c52868722960/pyinstaller-6.18.0.tar.gz' -OutFile $archive
             $admissionArgs = @()
-            if ($env:REUSE_RUN_ID -eq '46133440850' -and $env:REUSE_RUN_ATTEMPT -eq '1') {
+            if ($env:BASELINE_RELEASE_TAG) {
               $admissionArgs = @('--baseline-admission-root', 'modular-reuse')
             }
             & $env:BUILD_PYTHON -I -B packager/scripts/build_vision_train_core_bootloader.py `
@@ -365,6 +378,12 @@ jobs:
             @reuseArgs @guardArgs `
             2>&1 | Tee-Object reports/modular-build.log
           if ($LASTEXITCODE -ne 0) { throw 'Modular candidate construction failed' }
+          $summary = Get-Content modular-candidate/reports/modular-build-summary.json -Raw | ConvertFrom-Json
+          if (-not $summary.module_transfers -or $summary.module_transfers.rebuilt -isnot [array]) {
+            throw 'Candidate lacks a complete module transfer decision'
+          }
+          $rebuilt = ConvertTo-Json -InputObject @($summary.module_transfers.rebuilt) -Compress
+          "rebuilt_modules=$rebuilt" | Out-File $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Upload candidate build evidence independently
         if: ${{ !cancelled() }}
@@ -402,7 +421,7 @@ jobs:
           retention-days: 7
 
       - name: Upload runtime.torch offline candidate
-        if: ${{ !cancelled() && steps.build-candidate.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build-candidate.outcome == 'success' && contains(fromJSON(steps.build-candidate.outputs.rebuilt_modules), 'runtime.torch') }}
         uses: actions/upload-artifact@v4
         with:
           name: visionworkshop-module-runtime.torch-${{ github.run_id }}-${{ github.run_attempt }}
@@ -412,7 +431,7 @@ jobs:
           retention-days: 7
 
       - name: Upload runtime.ort offline candidate
-        if: ${{ !cancelled() && steps.build-candidate.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build-candidate.outcome == 'success' && contains(fromJSON(steps.build-candidate.outputs.rebuilt_modules), 'runtime.ort') }}
         uses: actions/upload-artifact@v4
         with:
           name: visionworkshop-module-runtime.ort-${{ github.run_id }}-${{ github.run_attempt }}
@@ -422,7 +441,7 @@ jobs:
           retention-days: 7
 
       - name: Upload runtime.science offline candidate
-        if: ${{ !cancelled() && steps.build-candidate.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build-candidate.outcome == 'success' && contains(fromJSON(steps.build-candidate.outputs.rebuilt_modules), 'runtime.science') }}
         uses: actions/upload-artifact@v4
         with:
           name: visionworkshop-module-runtime.science-${{ github.run_id }}-${{ github.run_attempt }}
@@ -432,7 +451,7 @@ jobs:
           retention-days: 7
 
       - name: Upload runtime.vision offline candidate
-        if: ${{ !cancelled() && steps.build-candidate.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build-candidate.outcome == 'success' && contains(fromJSON(steps.build-candidate.outputs.rebuilt_modules), 'runtime.vision') }}
         uses: actions/upload-artifact@v4
         with:
           name: visionworkshop-module-runtime.vision-${{ github.run_id }}-${{ github.run_attempt }}
@@ -442,7 +461,7 @@ jobs:
           retention-days: 7
 
       - name: Upload feature.yolo offline candidate
-        if: ${{ !cancelled() && steps.build-candidate.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build-candidate.outcome == 'success' && contains(fromJSON(steps.build-candidate.outputs.rebuilt_modules), 'feature.yolo') }}
         uses: actions/upload-artifact@v4
         with:
           name: visionworkshop-module-feature.yolo-${{ github.run_id }}-${{ github.run_attempt }}
@@ -452,7 +471,7 @@ jobs:
           retention-days: 7
 
       - name: Upload feature.patchcore offline candidate
-        if: ${{ !cancelled() && steps.build-candidate.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build-candidate.outcome == 'success' && contains(fromJSON(steps.build-candidate.outputs.rebuilt_modules), 'feature.patchcore') }}
         uses: actions/upload-artifact@v4
         with:
           name: visionworkshop-module-feature.patchcore-${{ github.run_id }}-${{ github.run_attempt }}
@@ -462,7 +481,7 @@ jobs:
           retention-days: 7
 
       - name: Upload resource.yolo offline candidate
-        if: ${{ !cancelled() && steps.build-candidate.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build-candidate.outcome == 'success' && contains(fromJSON(steps.build-candidate.outputs.rebuilt_modules), 'resource.yolo') }}
         uses: actions/upload-artifact@v4
         with:
           name: visionworkshop-module-resource.yolo-${{ github.run_id }}-${{ github.run_attempt }}
@@ -472,7 +491,7 @@ jobs:
           retention-days: 7
 
       - name: Upload resource.patchcore-cnn offline candidate
-        if: ${{ !cancelled() && steps.build-candidate.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build-candidate.outcome == 'success' && contains(fromJSON(steps.build-candidate.outputs.rebuilt_modules), 'resource.patchcore-cnn') }}
         uses: actions/upload-artifact@v4
         with:
           name: visionworkshop-module-resource.patchcore-cnn-${{ github.run_id }}-${{ github.run_attempt }}
@@ -482,7 +501,7 @@ jobs:
           retention-days: 7
 
       - name: Upload resource.image-simplification offline candidate
-        if: ${{ !cancelled() && steps.build-candidate.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build-candidate.outcome == 'success' && contains(fromJSON(steps.build-candidate.outputs.rebuilt_modules), 'resource.image-simplification') }}
         uses: actions/upload-artifact@v4
         with:
           name: visionworkshop-module-resource.image-simplification-${{ github.run_id }}-${{ github.run_attempt }}
@@ -492,7 +511,7 @@ jobs:
           retention-days: 7
 
       - name: Upload resource.edgesam offline candidate
-        if: ${{ !cancelled() && steps.build-candidate.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build-candidate.outcome == 'success' && contains(fromJSON(steps.build-candidate.outputs.rebuilt_modules), 'resource.edgesam') }}
         uses: actions/upload-artifact@v4
         with:
           name: visionworkshop-module-resource.edgesam-${{ github.run_id }}-${{ github.run_attempt }}
@@ -502,7 +521,7 @@ jobs:
           retention-days: 7
 
       - name: Upload resource.patchcore-dino offline candidate
-        if: ${{ !cancelled() && steps.build-candidate.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build-candidate.outcome == 'success' && contains(fromJSON(steps.build-candidate.outputs.rebuilt_modules), 'resource.patchcore-dino') }}
         uses: actions/upload-artifact@v4
         with:
           name: visionworkshop-module-resource.patchcore-dino-${{ github.run_id }}-${{ github.run_attempt }}
@@ -512,12 +531,12 @@ jobs:
           retention-days: 7
 
       - name: Upgrade original installed Preview and check twice after restart
-        if: ${{ success() && env.REUSE_RUN_ID == '46133440850' && env.REUSE_RUN_ATTEMPT == '1' }}
+        if: ${{ success() && env.BASELINE_RELEASE_TAG != '' }}
         shell: pwsh
         run: |
           & $env:BUILD_PYTHON -I -B packager/scripts/verify_visionworkshop_native_preview_upgrade.py run `
             --summary modular-candidate/reports/modular-build-summary.json `
-            --old-core modular-old-core/VisionWorkshop-Core-1.0.42.zip `
+            --old-core modular-reuse/source-core.zip --baseline-index modular-reuse/source-module-index.json `
             --reuse modular-reuse --output modular-upgrade-acceptance
           if ($LASTEXITCODE -ne 0) { throw 'Original-to-candidate native upgrade failed' }
 
