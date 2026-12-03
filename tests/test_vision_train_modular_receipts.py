@@ -161,6 +161,8 @@ class ReceiptArchiveTests(unittest.TestCase):
                      **{key: value for key, value in self.declaration.items() if key != 'label'},
                      'python_paths': ['site-packages'], 'dll_dirs': [], 'resources': {},
                      **self.inventory(self.payload)}
+    if self._testMethodName.startswith('test_new_core_'):
+      self.manifest['core_versions']['max_exclusive'] = '0.1.0'
     self.contract.validate_core(self.core)
     self.contract.validate_manifest(self.manifest, self.core)
     self.manifestBytes = self.contract.canonical_json(self.manifest)
@@ -198,6 +200,29 @@ class ReceiptArchiveTests(unittest.TestCase):
     return selectSourceStaging(self.source, self.moduleId, self.fresh, self.expected, self.newCore,
                                self.selected, self.contract, self.distributions,
                                self.provenance, self.evidence)
+
+  def test_new_core_selects_original_module_identity_bytes_and_version(self):
+    self.newCore['version'] = '0.0.1'
+    self.expected['version'] = '0.0.1'
+    self.expected['core_versions']['min'] = '0.0.1'
+    selected, proof = self.select()
+    original, package, _, manifestBytes = reuseArchive(
+      self.source, self.moduleId, self.selected, selected, self.newCore,
+      self.root / 'out' / self.archive.name, self.contract)
+    self.assertEqual(original, self.manifest)
+    self.assertEqual(manifestBytes, self.manifestBytes)
+    self.assertEqual(Path(package['path']).read_bytes(), self.archive.read_bytes())
+    self.assertFalse(proof['fresh_payload_identical'])
+    self.assertEqual(proof['source_build']['build_id'], 'candidate-123-1')
+
+  def test_new_core_outside_original_range_or_changed_ceiling_requires_fresh_module(self):
+    from vision_train_modular_reuse import ModuleContentChanged
+    for target, ceiling in [('0.1.0', '0.2.0'), ('0.0.1', '0.2.0')]:
+      self.newCore['version'] = self.expected['version'] = target
+      self.expected['core_versions'] = {'min': target, 'max_exclusive': ceiling}
+      with self.subTest(target=target, ceiling=ceiling), self.assertRaises(ModuleContentChanged):
+        self.select()
+      self.assertFalse(self.selected.exists())
 
   def test_selected_original_stage_passes_unchanged_strict_zip_gate_and_keeps_both_receipts(self):
     freshBefore = scanFiles(self.fresh)

@@ -14,6 +14,8 @@ from build_records import fileHash
 from build_records import rejectLinks
 from build_records import scanFiles
 from vision_train_module_inventory import recordPath
+from vision_train_modular_reuse import ModuleContentChanged
+from vision_train_modular_reuse import compatibleReleasePair
 from vision_train_modular_reuse import boundedLzmaMember
 from vision_train_modular_reuse import validateReuseCore
 
@@ -150,20 +152,24 @@ def selectSourceStaging(source: dict, moduleId: str, freshPayload: Path, expecte
     if (contract.canonical_json(original) != originalBytes
         or contract.manifest_digest(original) != item['manifest_sha256']):
       raise BuildConfigError('Original staging manifest no longer has its exact source identity')
-    contract.validate_manifest(original, core)
+    contract.validate_manifest(original, source['summary']['core'])
     sourceBuild = source['summary'].get('module_builds', {}).get(
       moduleId, source['summary']['core']['build'])
     if original['build'] != sourceBuild:
       raise BuildConfigError('Original staging manifest does not belong to its recorded source build')
-    ignored = {'build', 'files', 'expanded_size'}
+    if not compatibleReleasePair(original, expected, core, contract):
+      raise ModuleContentChanged('Original module version or compatibility policy changed')
+    ignored = {'build', 'version', 'core_versions', 'files', 'expanded_size'}
     if ({key: value for key, value in original.items() if key not in ignored}
         != {key: value for key, value in expected.items() if key not in ignored}):
-      raise BuildConfigError('Original module metadata differs from the current candidate recipe')
+      raise ModuleContentChanged('Original module metadata differs from the current candidate recipe')
     originalFiles = {row['path']: {key: row[key] for key in ('size', 'sha256')}
                      for row in original['files']}
-    if (set(originalFiles) != set(freshFiles)
-        or set(names) != {'module.json', *('payload/' + name for name in originalFiles)}):
-      raise BuildConfigError('Original and fresh module payload path sets differ')
+    if set(names) != {'module.json', *('payload/' + name for name in originalFiles)}:
+      raise BuildConfigError('Original archive entries differ from its own manifest')
+    if set(originalFiles) != set(freshFiles):
+      raise ModuleContentChanged('Original and fresh module payload path sets differ')
+    contract.validate_manifest(original, core)
     expanded = len(originalBytes)
     for entry in members:
       boundedLzmaMember(archive, entry)
@@ -184,7 +190,7 @@ def selectSourceStaging(source: dict, moduleId: str, freshPayload: Path, expecte
         continue
       if (not relative.endswith('.dist-info/RECORD') or record['size'] > contract.MAX_METADATA
           or freshFiles[relative]['size'] != record['size']):
-        raise BuildConfigError('Non-receipt module payload changed: ' + moduleId + '/' + relative)
+        raise ModuleContentChanged('Non-receipt module payload changed: ' + moduleId + '/' + relative)
       info = archive.getinfo('payload/' + relative)
       boundedLzmaMember(archive, info)
       if info.file_size != record['size']:
@@ -213,9 +219,7 @@ def selectSourceStaging(source: dict, moduleId: str, freshPayload: Path, expecte
   if (scanFiles(destination) != originalFiles or scanFiles(freshPayload) != freshFiles
       or fileHash(archivePath) != item['sha256']):
     raise BuildConfigError('Source artifact, original staging or fresh staging changed during qualification')
-  selected = deepcopy(expected)
-  selected['files'] = deepcopy(original['files'])
-  selected['expanded_size'] = original['expanded_size']
+  selected = deepcopy(original)
   report = {'status': 'PASS', 'module_id': moduleId,
             'staging_origin': 'immutable original module archive', 'source_build': original['build'],
             'source_manifest_sha256': item['manifest_sha256'], 'source_archive_sha256': item['sha256'],

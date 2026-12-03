@@ -173,6 +173,7 @@ class ModularPreviewReleaseTests(unittest.TestCase):
       request=self.request_path,
       install_guide=self.guide,
       output=self.output,
+      baseline_index=getattr(self, 'baseline_index', None),
     ))
 
   def test_prepares_versioned_preview_assets_only_after_all_identity_checks(self):
@@ -186,6 +187,85 @@ class ModularPreviewReleaseTests(unittest.TestCase):
     self.assertTrue((self.output / 'SHA256SUMS.txt').is_file())
     self.assertTrue((self.output / 'product-evidence.zip').is_file())
     self.assertTrue((self.output / 'build-evidence.zip').is_file())
+
+  def _stage_one_reused_module(self):
+    candidate_index = self.artifacts / 'visionworkshop-module-index-12345-1/module-index.json'
+    index = json.loads(candidate_index.read_text(encoding='utf-8'))
+    old = next(item for item in index['modules'] if item['module_id'] == 'runtime.torch')
+    old['version'] = '1.0.41'
+    old['core_versions']['min'] = '1.0.41'
+    old['build'] = {'app_sha': 'f' * 40, 'packager_sha': 'e' * 40, 'build_id': 'original'}
+    artifact = self.artifacts / 'visionworkshop-module-runtime.torch-12345-1'
+    (artifact / 'runtime.torch-1.0.42.zip').rename(artifact / 'runtime.torch-1.0.41.zip')
+    old['archive']['name'] = 'runtime.torch-1.0.41.zip'
+    self.baseline_index = self.root / 'baseline-index.json'
+    self._write_json(self.baseline_index, index)
+    self.request['reuse_baseline'] = {
+      'run_id': 544, 'run_attempt': 1, 'index_sha256': self._digest(self.baseline_index),
+    }
+    self._write_json(self.request_path, self.request)
+    old['module_identity'] = {key: old[key] for key in ('version', 'build')}
+    old.update(version=index['core']['version'], build=index['build'], content_sha256='f' * 64)
+    self._write_json(candidate_index, index)
+    receipt = {
+      'status': 'PASS', 'archive_bytes_unchanged': True, 'manifest_bytes_unchanged': True,
+      'module_id': old['module_id'], 'manifest_sha256': old['manifest_sha256'],
+      'source_build': old['module_identity']['build'], 'target_core_build': index['build'],
+      'source_run': {'id': 544, 'run_attempt': 1},
+    }
+    reuse = {'enabled': True, 'files': [receipt]}
+    build = self.artifacts / 'visionworkshop-modular-evidence-12345-1/modular-candidate/reports/modular-build-summary.json'
+    product = self.artifacts / 'visionworkshop-modular-product-evidence-12345-1/modular-acceptance/reports/modular-product-summary.json'
+    for path in (build, product):
+      data = json.loads(path.read_text(encoding='utf-8'))
+      data['module_reuse'] = reuse
+      data['module_index'].update(bytes=candidate_index.stat().st_size,
+                                  sha256=self._digest(candidate_index))
+      if path == build:
+        next(record for record in data['module_archives']
+             if record['module_id'] == old['module_id'])['reuse_from'] = receipt
+      self._write_json(path, data)
+    self._write_json(product.parent / 'native-preview-upgrade.json', {
+      'schema_version': 1, 'status': 'PASS',
+      'baseline_core_sha256': index['core']['manifest_sha256'],
+      'target_core_sha256': index['core']['manifest_sha256'], 'target_build': index['build'],
+      'registry_manifest_digests': {entry['module_id']: entry['manifest_sha256'] for entry in index['modules']},
+      'module_count': 11, 'post_restart_checks': 2, 'module_archive_requests': 0,
+      'core_download_bytes': index['core']['archive']['bytes'],
+    })
+    return candidate_index, artifact
+
+  def test_reuses_old_module_name_and_bytes_without_changing_current_core(self):
+    _, artifact = self._stage_one_reused_module()
+    result = self._prepare()
+    self.assertEqual(result['reused_module_count'], 1)
+    name = 'runtime.torch-1.0.41.zip'
+    self.assertEqual((self.output / name).read_bytes(), (artifact / name).read_bytes())
+    self.assertTrue((self.output / 'VisionWorkshop-Core-1.0.42.zip').is_file())
+
+  def test_rejects_reuse_if_actual_windows_upgrade_requested_a_module(self):
+    self._stage_one_reused_module()
+    path = next(self.artifacts.rglob('native-preview-upgrade.json'))
+    native = json.loads(path.read_text(encoding='utf-8'))
+    native['module_archive_requests'] = 1
+    self._write_json(path, native)
+    with self.assertRaisesRegex(ValueError, 'Original Windows Core upgrade evidence'):
+      self._prepare()
+
+  def test_rejects_reuse_without_exact_original_index_bytes(self):
+    self._stage_one_reused_module()
+    with self.baseline_index.open('a', encoding='utf-8') as handle:
+      handle.write(' ')
+    with self.assertRaisesRegex(ValueError, 'baseline index SHA-256 mismatch'):
+      self._prepare()
+
+  def test_rejects_reuse_when_old_archive_bytes_are_not_original(self):
+    _, artifact = self._stage_one_reused_module()
+    archive = artifact / 'runtime.torch-1.0.41.zip'
+    content = archive.read_bytes()
+    archive.write_bytes(content[:-1] + bytes([content[-1] ^ 1]))
+    with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
+      self._prepare()
 
   def test_rejects_any_failed_product_case(self):
     product_dir = self.artifacts / 'visionworkshop-modular-product-evidence-12345-1'

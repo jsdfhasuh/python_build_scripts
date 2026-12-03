@@ -226,6 +226,27 @@ class ModuleReuseTests(unittest.TestCase):
         readReuseSource(self.reuseRoot, self.contract, {'resource.example'})
       path.write_bytes(original)
 
+  def test_versioned_preview_identity_must_match_same_run_index(self):
+    summary = deepcopy(self.summary)
+    summary['core']['build']['build_id'] = '0.0.0+preview1'
+    summary['core_sha256'] = self.contract.manifest_digest(summary['core'])
+    index = self.reuseRoot / 'source-module-index.json'
+    index.write_bytes(self.contract.canonical_json({'build': summary['core']['build'],
+      'core': {'manifest_sha256': summary['core_sha256']}}))
+    summary['module_index'] = {'sha256': fileHash(index), 'bytes': index.stat().st_size, 'verified': True}
+    summaryPath = self.reuseRoot / 'source-build-summary.json'
+    summaryPath.write_bytes(self.contract.canonical_json(summary))
+    receiptPath = self.reuseRoot / 'reuse-source.json'
+    receipt = json.loads(receiptPath.read_bytes())
+    receipt['build_summary'].update(sha256=fileHash(summaryPath), size=summaryPath.stat().st_size)
+    # This fixture has no matching acceptance from the distinct versioned build.
+    receipt['source_product_acceptance'] = {'status': 'NOT_RECORDED'}
+    receiptPath.write_bytes(self.contract.canonical_json(receipt))
+    self.assertEqual(readReuseSource(self.reuseRoot, self.contract, {'resource.example'})['summary'], summary)
+    index.write_bytes(index.read_bytes() + b' ')
+    with self.assertRaisesRegex(BuildConfigError, 'Preview identity'):
+      readReuseSource(self.reuseRoot, self.contract, {'resource.example'})
+
   def test_source_build_must_be_built_even_with_consistent_report_hashes(self):
     path = self.reuseRoot / 'source-build-summary.json'
     report = json.loads(path.read_bytes())

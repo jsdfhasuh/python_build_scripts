@@ -76,7 +76,9 @@ def prepare(args: argparse.Namespace) -> dict:
         "app_sha", "core_version", "max_core_version", "build_id", "tag_name",
         "release_title", "expected_case_count", "release_repo",
     }
-    require(set(request) == required, "Release request fields do not match the reviewed schema")
+    require(set(request) in (required, required | {"reuse_baseline"}),
+            "Release request fields do not match the reviewed schema")
+    baseline = request.get("reuse_baseline")
     run_id, attempt = request["candidate_run_id"], request["candidate_run_attempt"]
     require(type(run_id) is int and run_id > 0, "Invalid candidate run ID")
     require(type(attempt) is int and attempt > 0, "Invalid candidate run attempt")
@@ -125,8 +127,30 @@ def prepare(args: argparse.Namespace) -> dict:
             "Build packager SHA mismatch")
     require(build.get("core", {}).get("version") == version, "Built Core version mismatch")
     require(build.get("core", {}).get("build") == expected_identity, "Built Core build identity mismatch")
-    require(build.get("module_reuse", {}).get("enabled") is False,
-            "Initial Preview must contain freshly built modules")
+    reuse = build.get("module_reuse", {})
+    reused = reuse.get("enabled")
+    require(type(reused) is bool and reused == ("reuse_baseline" in request),
+            "Candidate reuse must match the reviewed release request")
+    baseline_modules, reuse_records = {}, {}
+    if reused:
+        require(isinstance(baseline, dict) and set(baseline) == {"run_id", "run_attempt", "index_sha256"}
+                and all(type(baseline[k]) is int and baseline[k] > 0 for k in ("run_id", "run_attempt"))
+                and isinstance(baseline["index_sha256"], str)
+                and re.fullmatch(r"[0-9a-f]{64}", baseline["index_sha256"]) is not None,
+                "Invalid reviewed reuse baseline")
+        baseline_path = getattr(args, "baseline_index", None)
+        require(baseline_path is not None and sha256_file(baseline_path) == baseline["index_sha256"],
+                "Reviewed reuse baseline index SHA-256 mismatch")
+        old_index = read_json(baseline_path)
+        require(all(old_index.get(k) == index.get(k) for k in
+                    ("schema_version", "type", "protocol_version", "module_api", "python", "dependency_lock_sha256")),
+                "Reviewed baseline index contract differs from the candidate")
+        old_modules = old_index.get("modules", [])
+        baseline_modules = {item.get("module_id"): item for item in old_modules}
+        records = reuse.get("files", [])
+        reuse_records = {item.get("module_id"): item for item in records}
+        require(len(baseline_modules) == len(old_modules) == 11 and len(reuse_records) == len(records) > 0,
+                "Invalid baseline catalog or candidate reuse evidence")
 
     require(index.get("type") == "visionworkshop-module-index" and index.get("schema_version") == 1,
             "Unsupported module index")
@@ -151,8 +175,8 @@ def prepare(args: argparse.Namespace) -> dict:
     require(product.get("release_gate") == "NOT_QUALIFIED" and product.get("gpu_hardware") == "NOT_RUN",
             "Product qualification scope changed")
     require(product.get("cpu_product_fixtures") == "PASS", "CPU product fixture gate did not pass")
-    require(product.get("module_reuse", {}).get("enabled") is False,
-            "Preview product report unexpectedly reused module archives")
+    require(product.get("module_reuse") == reuse,
+            "Build and product report reuse evidence differ")
     require(product.get("build") == expected_identity, "Product report build identity mismatch")
     require(product.get("core_sha256") == build.get("core_sha256"), "Product Core manifest identity mismatch")
     require(product.get("module_index", {}).get("status") == "PASS", "Product module-index verification failed")
@@ -176,34 +200,91 @@ def prepare(args: argparse.Namespace) -> dict:
     require(core_descriptor.get("bytes") == build_core_descriptor.get("bytes")
             and core_descriptor.get("sha256") == build_core_descriptor.get("sha256"),
             "Core archive descriptor differs between index and build report")
+    if reused:
+        native = read_json(exact_file(product_artifact, "native-preview-upgrade.json"))
+        expected_native = {
+            "schema_version": 1, "status": "PASS",
+            "baseline_core_sha256": old_index["core"]["manifest_sha256"],
+            "target_core_sha256": build["core_sha256"], "target_build": expected_identity,
+            "registry_manifest_digests": {entry["module_id"]: entry["manifest_sha256"] for entry in index["modules"]},
+            "module_count": 11, "post_restart_checks": 2, "module_archive_requests": 0,
+            "core_download_bytes": core_descriptor["bytes"],
+        }
+        require(all(type(native.get(key)) is type(expected) and native[key] == expected
+                    for key, expected in expected_native.items()),
+                "Original Windows Core upgrade evidence does not match this candidate")
     core_name = core_descriptor.get("name")
     require(isinstance(core_name, str) and core_name.endswith(f"-{version}.zip"),
             "Core archive name does not match release version")
     copy_verified(exact_file(core_artifact, core_name), output / core_name, core_descriptor, "Core archive")
 
+    def actual_module(item):
+        value = dict(item)
+        identity = value.pop("module_identity", None)
+        if identity is not None:
+            require(isinstance(identity, dict) and set(identity) == {"version", "build"},
+                    "Invalid independent module identity")
+            value.update(identity)
+        return value
+
     build_modules = {item.get("module_id"): item for item in build.get("module_archives", [])}
     index_modules = index["modules"]
     module_ids = [item.get("module_id") for item in index_modules]
     require(len(module_ids) == 11 and len(set(module_ids)) == 11, "Invalid unique module set")
-    require(set(module_ids) == set(build_modules), "Build and index module catalogs differ")
+    require(len(build_modules) == len(build.get("module_archives", []))
+            and set(module_ids) == set(build_modules), "Build and index module catalogs differ")
+    if reused:
+        require(set(baseline_modules) == set(module_ids) and set(reuse_records) <= set(module_ids),
+                "Baseline, reuse evidence and candidate catalog differ")
+    def version_parts(value):
+        require(isinstance(value, str) and re.fullmatch(semver, value) is not None,
+                "Invalid module compatibility version")
+        return tuple(map(int, value.split(".")))
 
     for module in sorted(index_modules, key=lambda item: item["module_id"]):
         module_id = module["module_id"]
         descriptor = module.get("archive", {})
         build_record = build_modules[module_id]
-        require(module.get("version") == version, f"{module_id} version mismatch")
         core_range = module.get("core_versions", {})
-        require(core_range.get("min") == version
-                and core_range.get("max_exclusive") == request["max_core_version"],
-                f"{module_id} Core compatibility range mismatch")
-        require(module.get("build") == expected_identity, f"{module_id} build identity mismatch")
+        receipt = reuse_records.get(module_id)
+        require(module.get("version") == version and module.get("build") == expected_identity,
+                f"{module_id} release projection mismatch")
+        real_module = actual_module(module)
+        if receipt is not None:
+            old = actual_module(baseline_modules[module_id])
+            comparable = dict(real_module)
+            if "content_sha256" not in old and "content_sha256" in comparable:
+                require(re.fullmatch(r"[0-9a-f]{64}", comparable.pop("content_sha256")) is not None,
+                        f"{module_id} has an invalid content fingerprint")
+            require(comparable == old, f"{module_id} differs from the original module index entry")
+            require(core_range.get("max_exclusive") == max_version
+                    and version_parts(core_range.get("min")) <= version_parts(version)
+                    < version_parts(max_version),
+                    f"{module_id} reused module cannot run on the target Core under the release range")
+            source_run = receipt.get("source_run", {})
+            require(receipt.get("status") == "PASS" and receipt.get("archive_bytes_unchanged") is True
+                    and receipt.get("manifest_bytes_unchanged") is True
+                    and receipt.get("manifest_sha256") == old.get("manifest_sha256")
+                    and receipt.get("source_build") == old.get("build")
+                    and receipt.get("target_core_build") == expected_identity
+                    and source_run.get("id") == baseline["run_id"]
+                    and source_run.get("run_attempt") == baseline["run_attempt"]
+                    and build_record.get("reuse_from") == receipt,
+                    f"{module_id} reuse receipt does not bind the reviewed original")
+        else:
+            require(module.get("version") == version, f"{module_id} version mismatch")
+            require(core_range.get("min") == version
+                    and core_range.get("max_exclusive") == request["max_core_version"],
+                    f"{module_id} Core compatibility range mismatch")
+            require("module_identity" not in module and not build_record.get("reuse_from"),
+                    f"{module_id} build identity mismatch")
         require(descriptor.get("bytes") == build_record.get("bytes")
                 and descriptor.get("sha256") == build_record.get("sha256")
                 and module.get("manifest_sha256") == build_record.get("manifest_sha256"),
                 f"{module_id} index/build archive identity mismatch")
         name = descriptor.get("name")
-        require(isinstance(name, str) and name.endswith(f"-{version}.zip"),
-                f"{module_id} archive name does not match release version")
+        require(isinstance(name, str) and name == f"{module_id}-{real_module['version']}.zip",
+                f"{module_id} archive name does not match module version")
         module_artifact = artifact_dir(args.artifacts_root, f"visionworkshop-module-{module_id}", run_id, attempt)
         copy_verified(exact_file(module_artifact, name), output / name, descriptor, f"{module_id} archive")
 
@@ -231,6 +312,7 @@ def prepare(args: argparse.Namespace) -> dict:
         "application_commit": request["app_sha"],
         "builder_commit": request["candidate_builder_sha"],
         "product_cases": len(cases),
+        "reused_modules": sorted(reuse_records),
         "product_cases_passed": len(cases),
         "product_status": product["status"],
         "gpu_hardware": product["gpu_hardware"],
@@ -293,6 +375,7 @@ def prepare(args: argparse.Namespace) -> dict:
         "product_cases": len(cases),
         "core_sha256": core_descriptor["sha256"],
         "module_count": len(index_modules),
+        "reused_module_count": len(reuse_records),
     }
 
 
@@ -301,6 +384,7 @@ def main() -> int:
     parser.add_argument("--artifacts-root", type=Path, required=True)
     parser.add_argument("--request", type=Path, required=True)
     parser.add_argument("--install-guide", type=Path, required=True)
+    parser.add_argument("--baseline-index", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     result = prepare(args)
