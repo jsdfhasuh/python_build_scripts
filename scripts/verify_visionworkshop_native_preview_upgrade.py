@@ -169,6 +169,10 @@ def run(args):
                       registry_manifest_digests=expected, initial_provider=before, restarted_providers=snapshots)
     except Exception as error:
         report["error"] = str(error)
+        control = output / "install" / "VisionWorkshop" / ".core-update"
+        diagnostic = control / "last-upgrade.json"
+        if diagnostic.is_file() and diagnostic.stat().st_size <= 65536:
+            shutil.copyfile(diagnostic, reports / "last-upgrade.json")
         raise
     finally:
         emit(reports / "native-preview-upgrade.json", report)

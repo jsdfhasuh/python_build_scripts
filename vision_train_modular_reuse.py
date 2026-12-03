@@ -151,6 +151,15 @@ def prepareReuse(runId: int, attempt: int, output: Path) -> dict:
     productBytes = readEvidenceMember(archive, PRODUCT_MEMBER, optional=True)
     inventoryBytes = readEvidenceMember(archive, INVENTORY_MEMBER)
     indexBytes = readEvidenceMember(archive, 'modular-candidate/reports/module-index.json', optional=True)
+    if (runId, attempt) == (46133440850, 1):
+      if (run['head_sha'] != '403d4b5ff0e2e0965a48824f7e5c25946fd18a4f'
+          or evidence['id'] != 15261246381
+          or evidence['digest'] != 'sha256:f2f1dc2e7d3c89e564d184bf6426eaf2ec77a4f15d015710b0198e9c1fc25aff'):
+        raise BuildConfigError('Unexpected original Preview bootloader evidence')
+      (output / 'source-admission-runw.exe').write_bytes(
+        readEvidenceMember(archive, 'reports/core-admission-runw.exe'))
+      (output / 'source-admission-toolchain.json').write_bytes(
+        readEvidenceMember(archive, 'reports/core-admission-toolchain.json'))
   temporary.unlink()
   (output / 'source-build-summary.json').write_bytes(summaryBytes)
   (output / 'source-installed-distributions.json').write_bytes(inventoryBytes)

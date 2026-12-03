@@ -19,6 +19,28 @@ from build_records import rejectLinks
 VERSION = '6.18.0'
 SOURCE_SHA256 = 'cdc507542783511cad4856fce582fdc37e9f29665ca596889c663c83ec8c6ec9'
 MAIN_SHA256 = '261f79aeb9dc82d8c4a7386727628e00181570fc029b407e7fc3849ae32d053f'
+PREVIEW_1042_BOOTLOADER_SHA256 = '57b2568c3743d8dc17d60db786acbcf13fa24f3f64863c5cc6b39e943aafe893'
+ADMISSION_CONTRACT = ('pyinstaller', 'upstream_archive_sha256', 'upstream_main_sha256',
+                      'patched_main_sha256', 'guard_source_sha256', 'upgrade_launcher_source_sha256',
+                      'upgrade_launcher_sha256')
+
+
+def selectOriginalAdmission(baseline: Path, binary: Path, receipt: dict) -> None:
+  original = baseline / 'source-admission-runw.exe'
+  proof = baseline / 'source-admission-toolchain.json'
+  rejectLinks(original)
+  rejectLinks(proof)
+  old = json.loads(proof.read_text(encoding='utf-8'))
+  if (old.get('bootloader_sha256') != PREVIEW_1042_BOOTLOADER_SHA256
+      or fileHash(original) != PREVIEW_1042_BOOTLOADER_SHA256
+      or any(key not in old or old[key] != receipt[key] for key in ADMISSION_CONTRACT)):
+    raise BuildConfigError('Original Preview admission binary or guarded source contract differs')
+  rebuilt = receipt['bootloader_sha256']
+  shutil.copyfile(original, binary)
+  if fileHash(binary) != PREVIEW_1042_BOOTLOADER_SHA256:
+    raise BuildConfigError('Selected Preview admission binary differs after copy')
+  receipt.update(bootloader_sha256=PREVIEW_1042_BOOTLOADER_SHA256,
+                 fresh_bootloader_sha256=rebuilt, admission_reused_from_run=46133440850)
 
 
 def buildLauncher(output: Path) -> dict:
@@ -47,7 +69,7 @@ def buildLauncher(output: Path) -> dict:
           'upgrade_launcher_source_sha256': fileHash(source), 'upgrade_launcher_log_sha256': fileHash(log)}
 
 
-def build(sourceArchive: Path, output: Path) -> dict:
+def build(sourceArchive: Path, output: Path, baseline: Path | None = None) -> dict:
   if sys.platform != 'win32' or sys.version_info[:3] != (3, 12, 10):
     raise BuildConfigError('Build the guarded bootloader with Windows CPython 3.12.10')
   rejectLinks(sourceArchive)
@@ -89,6 +111,8 @@ def build(sourceArchive: Path, output: Path) -> dict:
              'guard_source_sha256': fileHash(header), 'waf_build_log_sha256': fileHash(log),
              'bootloader_sha256': fileHash(binary), 'bootloader': str(binary)}
   receipt.update(buildLauncher(output))
+  if baseline is not None:
+    selectOriginalAdmission(baseline, binary, receipt)
   (output / 'bootloader-build.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
   return receipt
 
@@ -97,8 +121,10 @@ def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('--source-archive', type=Path, required=True)
   parser.add_argument('--output', type=Path, required=True)
+  parser.add_argument('--baseline-admission-root', type=Path)
   args = parser.parse_args()
-  print(json.dumps(build(args.source_archive.absolute(), args.output.absolute())), flush=True)
+  print(json.dumps(build(args.source_archive.absolute(), args.output.absolute(), args.baseline_admission_root)),
+        flush=True)
 
 
 if __name__ == '__main__':

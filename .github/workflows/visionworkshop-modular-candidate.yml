@@ -339,8 +339,12 @@ jobs:
             $archive = Join-Path $env:RUNNER_TEMP 'pyinstaller-6.18.0.tar.gz'
             $bootloader = Join-Path $env:RUNNER_TEMP 'visionworkshop-core-bootloader'
             Invoke-WebRequest 'https://files.pythonhosted.org/packages/9f/b8/0fe3359920b0a4e7008e0e93ff383003763e3eee3eb31a07c52868722960/pyinstaller-6.18.0.tar.gz' -OutFile $archive
+            $admissionArgs = @()
+            if ($env:REUSE_RUN_ID -eq '46133440850' -and $env:REUSE_RUN_ATTEMPT -eq '1') {
+              $admissionArgs = @('--baseline-admission-root', 'modular-reuse')
+            }
             & $env:BUILD_PYTHON -I -B packager/scripts/build_vision_train_core_bootloader.py `
-              --source-archive $archive --output $bootloader
+              --source-archive $archive --output $bootloader @admissionArgs
             if ($LASTEXITCODE -ne 0) { throw 'Pinned guarded bootloader compilation failed' }
             $receipt = Join-Path $bootloader 'bootloader-build.json'
             Copy-Item -LiteralPath $receipt -Destination reports/core-admission-toolchain.json
