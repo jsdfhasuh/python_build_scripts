@@ -6,7 +6,7 @@
   "guarded_core": true,
   "reuse_baseline": {
     "release_tag": "v1.0.43-preview.1",
-    "release_id": 467309862,
-    "index_sha256": "114a24b03b622a3085db98316be94bb2c92b5b8d34a3e3f6b8d8b2a85c4924ac"
+    "index_sha256": "114a24b03b622a3085db98316be94bb2c92b5b8d34a3e3f6b8d8b2a85c4924ac",
+    "release_id": 467309862
   }
 }

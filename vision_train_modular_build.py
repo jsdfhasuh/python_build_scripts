@@ -698,6 +698,30 @@ def moduleTransfers(archives: list[dict], reused: dict) -> dict:
   return {'rebuilt': built, 'reused': original, 'upload_bytes': uploadBytes, 'reused_bytes': reusedBytes}
 
 
+def packagedInstalledInventory(distributions: dict, provenance: dict, manifests: dict,
+                               reused: list[dict], original: dict | None) -> dict:
+  """Record the wheel inventory for the actual shipped module RECORD bytes."""
+  packaged = dict(distributions)
+  for module in reused:
+    manifest = manifests[module['module_id']]
+    records = {entry['path']: entry['sha256'] for entry in manifest['files']}
+    for name in manifest['distributions']:
+      if name not in distributions:
+        # Source-built ultralytics has Git provenance, not a pip inventory.
+        continue
+      fresh = distributions[name]
+      prior = original['distributions'][name]
+      relative = 'site-packages/' + prior['metadata_path'] + '/RECORD'
+      if (records.get(relative) != prior['record_sha256']
+          or {k: v for k, v in prior.items() if k != 'record_sha256'}
+          != {k: v for k, v in fresh.items() if k != 'record_sha256'}
+          or any(not provenance[name].get(k) or provenance[name][k] != original['provenance'][name].get(k)
+                 for k in ('version', 'url', 'sha256'))):
+        raise BuildConfigError('Packaged distribution inventory does not match original module: ' + name)
+      packaged[name] = prior
+  return {'distributions': packaged, 'provenance': provenance}
+
+
 def buildCandidate(args) -> dict:
   started = time.monotonic()
   output = args.output.resolve()
@@ -902,6 +926,11 @@ def buildCandidate(args) -> dict:
                                     maximumBytes=contract.MAX_ARCHIVE_BYTES))
       result['module_archives'].append(dict(artifact, module_id=name,
                                             manifest_sha256=contract.manifest_digest(manifests[name])))
+    packagedPath = reports / 'packaged-installed-distributions.json'
+    loader.writeReport(packagedPath, packagedInstalledInventory(
+      distributions, provenance, manifests, reuseReports, reuse['installed'] if reuse else None))
+    result['packaged_installed_distributions'] = {
+      'path': packagedPath.name, 'size': packagedPath.stat().st_size, 'sha256': fileHash(packagedPath)}
     result['module_transfers'] = moduleTransfers(result['module_archives'], {
       name: reuse['receipt']['modules'][name] for name in reusedArchives})
     result.update(core=metadata, core_sha256=contract.manifest_digest(metadata),

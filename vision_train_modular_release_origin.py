@@ -71,6 +71,66 @@ def objectRecord(path):
   return {'path': path.name, 'size': path.stat().st_size, 'sha256': fileHash(path)}
 
 
+def packagedInventory(z, summary):
+  """Bind module RECORD ownership to bytes shipped, not the build host installation."""
+  pref = 'build-evidence/'
+  packed = summary.get('packaged_installed_distributions')
+  if packed is not None:
+    name = 'packaged-installed-distributions.json'
+    require(packed['path'] == name, 'Unexpected packaged distribution evidence path')
+    body = readEvidenceMember(z, pref + 'modular-candidate/reports/' + name)
+    require(len(body) == packed['size'] and hashlib.sha256(body).hexdigest() == packed['sha256'],
+            'Packaged distribution evidence differs from its build summary')
+    return json.loads(body)
+  # First Protocol 4 Preview reused shipped modules before recording a distinct
+  # packaged inventory. Recover only the individual retained RECORDs it proved.
+  fresh = json.loads(readEvidenceMember(z, pref + INVENTORY_MEMBER))
+  witnesses = [(m['module_id'], w)
+               for m in summary['module_archives']
+               for w in m.get('reuse_from', {}).get('staging_selection', {})
+                         .get('original_install_receipts_retained', [])]
+  if not witnesses:
+    return fresh
+  nested = pref + 'modular-reuse/'
+  receipt = json.loads(readEvidenceMember(z, nested + 'reuse-source.json'))['installed_distributions']
+  name = 'source-installed-distributions.json'
+  require(receipt['path'] == name, 'Unexpected original distribution evidence path')
+  body = readEvidenceMember(z, nested + name)
+  require(len(body) == receipt['size'] and hashlib.sha256(body).hexdigest() == receipt['sha256'],
+          'Original distribution evidence differs from its nested reuse receipt')
+  old = json.loads(body)
+  seen = set()
+  for moduleId, w in witnesses:
+    name = w['distribution']
+    original = old['distributions'][name]
+    installed = fresh['distributions'][name]
+    wheel = w['wheel']
+    source, rebuilt = w['source_record'], w['fresh_record']
+    owner = summary['core']['catalog'][moduleId]['distributions']
+    require(name not in seen and owner.get(name) == w['version'] == original['version'] == installed['version']
+            and w['path'] == 'site-packages/' + original['metadata_path'] + '/RECORD'
+            and original['metadata_path'] == installed['metadata_path']
+            and w.get('runtime_rows_identical') is True
+            and w.get('preparation_only_lists_identical') is True
+            and wheel.get('version') == original['version']
+            and all(wheel.get(k) and wheel[k] == old['provenance'][name].get(k)
+                    == fresh['provenance'][name].get(k) for k in ('version', 'url', 'sha256'))
+            and source['sha256'] == original['record_sha256']
+            and rebuilt['sha256'] == installed['record_sha256']
+            and source['size'] == rebuilt['size'], 'Invalid retained RECORD ownership or provenance')
+    for side, record in (('source',source), ('fresh',rebuilt)):
+      filename = name + '.' + side + '.RECORD'
+      require(record['evidence_file'] == filename, 'Unexpected retained RECORD evidence name')
+      evidence = readEvidenceMember(z, pref + 'modular-candidate/reports/module-reuse-receipts/'
+                                    + moduleId + '/' + filename)
+      require(len(evidence) == record['size'] and hashlib.sha256(evidence).hexdigest() == record['sha256'],
+              'Retained RECORD witness bytes differ')
+    fresh['distributions'][name] = original
+    fresh['provenance'][name] = old['provenance'][name]
+    seen.add(name)
+  return fresh
+
+
 def prepare(tag, indexSha, output, *, releaseId=None, metadataOnly=False, modulesOnly=False):
   require(isinstance(tag, str) and re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-preview\.[1-9][0-9]*)?', tag)
           and re.fullmatch(HEX, indexSha) and (releaseId is None or positive(releaseId)),
@@ -154,8 +214,8 @@ def prepare(tag, indexSha, output, *, releaseId=None, metadataOnly=False, module
             and prod.get('status') == identity['product_status'], 'Source product acceptance differs')
     archive = get(EVIDENCE, EVIDENCE, MAX_EVIDENCE_ARTIFACT_BYTES)
     with zipfile.ZipFile(archive) as z:
-      for member, dest in ((INVENTORY_MEMBER,'source-installed-distributions.json'),
-                           ('reports/core-admission-runw.exe','source-admission-runw.exe'),
+      writeJson(output / 'source-installed-distributions.json', packagedInventory(z, summary))
+      for member, dest in (('reports/core-admission-runw.exe','source-admission-runw.exe'),
                            ('reports/core-admission-toolchain.json','source-admission-toolchain.json')):
         (output / dest).write_bytes(readEvidenceMember(z, 'build-evidence/' + member))
     archive.unlink()

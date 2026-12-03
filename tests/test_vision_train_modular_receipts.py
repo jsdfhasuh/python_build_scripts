@@ -20,6 +20,7 @@ from vision_train_module_inventory import readDistributions
 from vision_train_modular_archive import compressPackage
 from vision_train_modular_build import loadContract
 from vision_train_modular_build import moduleTransfers
+from vision_train_modular_build import packagedInstalledInventory
 from vision_train_modular_receipts import qualifyReceiptRows
 from vision_train_modular_receipts import recordProjection
 from vision_train_modular_receipts import selectSourceStaging
@@ -272,6 +273,27 @@ class ReceiptArchiveTests(unittest.TestCase):
     for archives in ([new], [unchanged, unchanged]):
       with self.subTest(archives=len(archives)), self.assertRaisesRegex(BuildConfigError, 'archive set'):
         moduleTransfers(archives, source)
+
+  def test_packaged_inventory_follows_shipped_records_into_the_next_build(self):
+    fresh = deepcopy(self.distributions)
+    source = self.source['installed']
+    result = packagedInstalledInventory(fresh, self.provenance,
+        {self.moduleId: self.manifest}, [{'module_id': self.moduleId}], source)
+    self.assertEqual(result, source)
+    self.assertNotEqual(result['distributions']['example']['record_sha256'],
+                        fresh['example']['record_sha256'])
+    self.assertEqual(fresh, self.distributions)
+    self.assertEqual(packagedInstalledInventory(fresh, self.provenance,
+                      {self.moduleId: self.expected}, [], None)['distributions'], fresh)
+    for variant in ('wrong_manifest', 'wrong_wheel'):
+      manifest, evidence = deepcopy(self.manifest), deepcopy(source)
+      if variant == 'wrong_manifest':
+        manifest = deepcopy(self.expected)
+      else:
+        evidence['provenance']['example']['sha256'] = '0' * 64
+      with self.subTest(variant=variant), self.assertRaisesRegex(BuildConfigError, 'original module'):
+        packagedInstalledInventory(fresh, self.provenance, {self.moduleId: manifest},
+                                   [{'module_id': self.moduleId}], evidence)
 
   def test_no_extraction_cannot_skip_corrupt_payload_bytes(self):
     with zipfile.ZipFile(self.archive) as archive:

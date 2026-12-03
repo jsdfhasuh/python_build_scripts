@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -12,6 +13,7 @@ import zipfile
 import vision_train_modular_release_origin as origin
 from scripts import build_vision_train_core_bootloader as bootloader
 from build_config import BuildConfigError
+from vision_train_modular_reuse import readReuseSource
 
 
 def canonical(j):
@@ -35,6 +37,7 @@ class ReleaseInputsTest(unittest.TestCase):
     self.contract = dict.fromkeys(bootloader.ADMISSION_CONTRACT, 'unchanged')
     self.contract['upgrade_launcher_sha256'] = 'd'*64
     core = {'version':'7.1.3','build':build,'catalog':{'feature.demo':{}},
+            'dependency_lock_sha256':digest(canonical({'lock':1})),
             'admission_bootloader_sha256':digest(self.binary),
             'core_update_launcher_sha256':self.contract['upgrade_launcher_sha256']}
     self.name = 'feature.demo-7.1.2.zip'
@@ -45,9 +48,11 @@ class ReleaseInputsTest(unittest.TestCase):
     idxB = canonical(idx)
     self.pin = digest(idxB)
     summary = {'status':'BUILT','core_sha256':idx['core']['manifest_sha256'],'core':core,
+               'source':{'commit':build['app_sha']},'packager':{'commit':build['packager_sha']},
+               'dependency_lock':{'lock':1},
                'module_index':{'verified':True,'bytes':len(idxB),'sha256':self.pin},
                'module_archives':[{'path':self.name,'module_id':'feature.demo','manifest_sha256':'c'*64,
-                                   'bytes':len(self.mod),'sha256':digest(self.mod),'verified':True}]}
+                                   'bytes':len(self.mod),'sha256':digest(self.mod),'verified':True,'compression':'zip/lzma'}]}
     ident = {'product':'VisionWorkshop','release_tag':self.tag,'core_version':'7.1.3',
              'build_id':build['build_id'],'candidate_run_id':373,'candidate_run_attempt':2,
              'builder_commit':build['packager_sha'],'application_commit':build['app_sha'],'product_status':'LIMITED'}
@@ -90,6 +95,61 @@ class ReleaseInputsTest(unittest.TestCase):
     bootloader.selectOriginalAdmission(dst,fresh,proof)
     self.assertEqual(fresh.read_bytes(),self.binary)
     self.assertEqual(proof['admission_reused_from_release']['release_id'],42)
+  def test_release_receipt_consumed_without_action_artifact_identity(self):
+    dst = self.root/'full'
+    origin.prepare(self.tag,self.pin,dst)
+    contract = SimpleNamespace(canonical_json=canonical,manifest_digest=lambda j:digest(canonical(j)),validate_core=lambda _: None)
+    ready = readReuseSource(dst,contract,{'feature.demo'})
+    record = ready['receipt']['modules']['feature.demo']
+    self.assertIn('release_asset',record)
+    self.assertNotIn('artifact',record)
+    self.assertEqual(ready['receipt']['release_origin']['index_sha256'],self.pin)
+    record['release_asset']['id'] += 1
+    (dst/'reuse-source.json').write_bytes(canonical(ready['receipt']))
+    with self.assertRaisesRegex(BuildConfigError,'original Release asset'):
+      readReuseSource(dst,contract,{'feature.demo'})
+  def test_packaged_inventory_hash_and_legacy_record_pair(self):
+    fresh, original = b'excA', b'excB'
+    wheel = {'version':'2', 'url':'https://wheel', 'sha256':'a'*64}
+    def inventory(data):
+      return {'distributions':{'demo':{'metadata_path':'demo.dist-info','version':'2',
+                                      'record_sha256':digest(data)}},'provenance':{'demo':wheel}}
+    old = canonical(inventory(original))
+    pre = 'build-evidence/'
+    reports = pre+'modular-candidate/reports/'
+    nested = pre+'modular-reuse/'
+    packedName = 'packaged-installed-distributions.json'
+    witness = {'distribution':'demo','version':'2','wheel':wheel,
+               'path':'site-packages/demo.dist-info/RECORD','runtime_rows_identical':True,
+               'preparation_only_lists_identical':True}
+    mem = {pre+origin.INVENTORY_MEMBER:canonical(inventory(fresh)),
+           nested+'source-installed-distributions.json':old,
+           nested+'reuse-source.json':canonical({'installed_distributions':{'path':'source-installed-distributions.json',
+                                                         'size':len(old),'sha256':digest(old)}}),
+           reports+packedName:old}
+    for side, raw in (('source',original),('fresh',fresh)):
+      name = 'demo.'+side+'.RECORD'
+      witness[side+'_record'] = {'size':len(raw),'sha256':digest(raw),'evidence_file':name}
+      mem[reports+'module-reuse-receipts/feature.demo/'+name] = raw
+    summary = {'core':{'catalog':{'feature.demo':{'distributions':{'demo':'2'}}}},
+               'module_archives':[{'module_id':'feature.demo','reuse_from':{'staging_selection':{
+                    'original_install_receipts_retained':[witness]}}}]}
+    def select():
+      b = io.BytesIO()
+      with zipfile.ZipFile(b,'w') as z:
+        for k,v in mem.items():
+          z.writestr(k,v)
+      with zipfile.ZipFile(b) as z:
+        return origin.packagedInventory(z,summary)
+    self.assertEqual(select(),inventory(original))
+    mem[reports+'module-reuse-receipts/feature.demo/demo.source.RECORD'] = b'xxxx'
+    with self.assertRaisesRegex(BuildConfigError,'witness bytes differ'):
+      select()
+    summary['packaged_installed_distributions'] = {'path':packedName,'size':len(old),'sha256':digest(old)}
+    self.assertEqual(select(),inventory(original))
+    mem[reports+packedName] = b'x'*len(old)
+    with self.assertRaisesRegex(BuildConfigError,'build summary'):
+      select()
   def test_lazy_modes(self):
     for mode, hasZip in (('metadataOnly',False),('modulesOnly',True)):
       dst = self.root/mode
