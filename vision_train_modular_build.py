@@ -39,6 +39,7 @@ from vision_train_modular_index import CORE_UPGRADE_LAUNCHER
 from vision_train_modular_index import INDEX_FILE
 from vision_train_modular_index import writeModuleIndex
 from vision_train_modular_receipts import selectSourceStaging
+from vision_train_modular_reuse import ModuleContentChanged
 from vision_train_modular_reuse import readReuseSource
 from vision_train_modular_reuse import reuseArchive
 from vision_train_modular_reuse import validateReuseCore
@@ -835,16 +836,21 @@ def buildCandidate(args) -> dict:
       loader.writeReport(reports / 'fresh-module-manifests.json', freshManifests)
       if reuse:
         originalRoot = output / 'source-module-staging' / name
-        selected, selection = selectSourceStaging(
-          reuse, name, root / 'payload', manifest, metadata, originalRoot / 'payload', contract,
-          distributions, provenance, reports / 'module-reuse-receipts' / name)
-        loader.writeReport(reports / ('module-reuse-selection-' + name + '.json'), selection)
-        destination = archives / (name + '-' + args.core_version + '.zip')
-        manifest, reusedArchives[name], evidence, originalBytes = reuseArchive(
-          reuse, name, originalRoot / 'payload', selected, metadata, destination, contract)
-        (originalRoot / contract.MANIFEST_FILE).write_bytes(originalBytes)
-        evidence['staging_selection'] = selection
-        reuseReports.append(evidence)
+        try:
+          selected, selection = selectSourceStaging(
+            reuse, name, root / 'payload', manifest, metadata, originalRoot / 'payload', contract,
+            distributions, provenance, reports / 'module-reuse-receipts' / name)
+        except ModuleContentChanged as exc:
+          loader.writeReport(reports / ('module-reuse-selection-' + name + '.json'),
+                             {'status': 'REBUILD', 'module_id': name, 'reason': str(exc)})
+        else:
+          loader.writeReport(reports / ('module-reuse-selection-' + name + '.json'), selection)
+          destination = archives / Path(reuse['receipt']['modules'][name]['archive_path']).name
+          manifest, reusedArchives[name], evidence, originalBytes = reuseArchive(
+            reuse, name, originalRoot / 'payload', selected, metadata, destination, contract)
+          (originalRoot / contract.MANIFEST_FILE).write_bytes(originalBytes)
+          evidence['staging_selection'] = selection
+          reuseReports.append(evidence)
       manifests[name] = manifest
     contract.validate_module_set(metadata, manifests)
     loader.writeReport(reports / 'module-manifests.json', manifests)

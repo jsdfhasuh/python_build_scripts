@@ -113,7 +113,6 @@ class WorkflowSafetyTests(unittest.TestCase):
     self.assertEqual(events['workflow_dispatch']['inputs']['reuse_run_id']['default'], '')
     self.assertEqual(events['push']['paths'], [
       'ci/visionworkshop-modular-candidate.json',
-      '.github/workflows/visionworkshop-modular-candidate.yml',
     ])
 
   def test_guarded_candidate_can_rebuild_modules_without_archive_reuse(self) -> None:
@@ -123,7 +122,14 @@ class WorkflowSafetyTests(unittest.TestCase):
     self.assertIs(events['workflow_dispatch']['inputs']['guarded_core']['default'], False)
     request = json.loads((ROOT / 'ci/visionworkshop-modular-candidate.json').read_text(encoding='utf-8'))
     self.assertIs(request['guarded_core'], True)
-    self.assertEqual((request['reuse_run_id'], request['reuse_run_attempt']), ('', '1'))
+    self.assertEqual(events['workflow_dispatch']['inputs']['reuse_run_id']['default'], '')
+    self.assertEqual(events['workflow_dispatch']['inputs']['reuse_run_attempt']['default'], '1')
+    self.assertEqual((request['reuse_run_id'], request['reuse_run_attempt']), ('46133440850', '1'))
+    native, = [step for step in getSteps(data) if 'verify_visionworkshop_native_preview_upgrade.py run' in step.get('run', '')]
+    self.assertIn("env.REUSE_RUN_ID == '46133440850'", native['if'])
+    self.assertNotIn('env', native)
+    self.assertNotIn('continue-on-error', native)
+    self.assertIn('--reuse modular-reuse --output modular-upgrade-acceptance', native['run'])
     self.assertEqual((request['core_version'], request['max_core_version'], request['build_id']),
                      ('1.0.43', '1.1.0', '1.0.43+preview1'))
     inputs = events['workflow_dispatch']['inputs']
@@ -385,6 +391,13 @@ class WorkflowSafetyTests(unittest.TestCase):
     self.assertIn('--draft --prerelease', create_draft['run'])
     self.assertIn('RELEASE_REPO_TOKEN is not configured', create_draft['run'])
     verify_draft, = [step for step in steps if step.get('name') == 'Verify draft Preview assets before publication']
+    bind, = [step for step in steps if step.get('name') == 'Bind successful Preview preflight to this exact release request']
+    self.assertEqual(bind['env'], {'GH_TOKEN': '${{ github.token }}'})
+    self.assertLess(steps.index(bind), steps.index(create_draft))
+    self.assertIn('.run_attempt == $attempt and .head_sha == $head', bind['run'])
+    self.assertIn('verified-request.json', bind['run'])
+    self.assertIn('old_and_new_clients_select_no_module_archives', bind['run'])
+    self.assertIn('asset.get("digest") != "sha256:" + digest', verify_draft['run'])
     self.assertIn('isDraft', verify_draft['run'])
     self.assertIn('expected-release-assets.txt', verify_draft['run'])
     publish, = [step for step in steps if step.get('name') == 'Publish the verified Preview']
@@ -401,7 +414,6 @@ class WorkflowSafetyTests(unittest.TestCase):
     self.assertEqual(events['push']['branches'], ['test/visionworkshop-modular-loader'])
     self.assertEqual(events['push']['paths'], [
       'ci/visionworkshop-modular-preview-preflight.json',
-      '.github/workflows/visionworkshop-modular-preview-preflight.yml',
     ])
     self.assertEqual(set(data['jobs']), {'preflight-preview'})
     text = (WORKFLOWS / name).read_text(encoding='utf-8')
@@ -411,19 +423,36 @@ class WorkflowSafetyTests(unittest.TestCase):
       self.assertNotIn(forbidden, text)
     steps = getSteps(data)
     token_steps = [step for step in steps if 'GH_TOKEN' in step.get('env', {})]
-    self.assertEqual(len(token_steps), 1)
-    self.assertEqual(token_steps[0]['env']['GH_TOKEN'], '${{ github.token }}')
-    for step in steps:
-      if step.get('uses', '').startswith('actions/checkout@'):
-        self.assertTrue(step['with']['ref'])
-        self.assertIs(step['with']['persist-credentials'], False)
-    source_checkout, = [step for step in steps if step.get('name') == 'Checkout exact candidate installation guide']
-    self.assertTrue(source_checkout['uses'].startswith('actions/checkout@'))
-    self.assertEqual(source_checkout['with']['repository'], 'jsdfhasuh/emo-vision-train')
-    self.assertEqual(source_checkout['with']['ref'], '${{ steps.request.outputs.app_sha }}')
-    self.assertEqual(source_checkout['with']['token'], '${{ secrets.SOURCE_REPO_TOKEN || github.token }}')
-    self.assertEqual(text.count('secrets.'), 1)
-    download, = [step for step in steps if step.get('name') == 'Verify exact successful candidate and download original artifacts']
+    self.assertEqual(data['permissions'], {'contents': 'read'})
+    self.assertEqual(data['jobs']['preflight-preview']['permissions'], {'contents': 'read', 'actions': 'read'})
+    self.assertNotIn('env', data)
+    self.assertNotIn('env', data['jobs']['preflight-preview'])
+    self.assertEqual([step['name'] for step in token_steps], [
+      'Verify exact successful candidate and download original artifacts',
+      'Download exact original 1.0.42 evidence only',
+    ])
+    for step in token_steps:
+      self.assertEqual(step['env']['GH_TOKEN'], '${{ github.token }}')
+      self.assertNotIn('secrets.', str(step))
+    download, baseline_download = token_steps
+    self.assertEqual(download['env']['RUN_ID'], '${{ steps.request.outputs.candidate_run_id }}')
+    self.assertIn('gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY"', download['run'])
+    self.assertIn('gh run download 46133440850 --repo "$GITHUB_REPOSITORY"', baseline_download['run'])
+    checkouts = [step for step in steps if step.get('uses', '').startswith('actions/checkout@')]
+    self.assertEqual(len(checkouts), 4)
+    for step in checkouts:
+      self.assertTrue(step['with']['ref'])
+      self.assertIs(step['with']['persist-credentials'], False)
+    source_checkout, old_checkout = [step for step in checkouts if 'token' in step['with']]
+    for step, ref, path in (
+        (source_checkout, '${{ steps.request.outputs.app_sha }}', 'candidate-app'),
+        (old_checkout, '59230ee4e6fb68557a6fdb382826568b5d541fec', 'baseline-app')):
+      self.assertEqual(step['with']['repository'], 'jsdfhasuh/emo-vision-train')
+      self.assertEqual(step['with']['ref'], ref)
+      self.assertEqual(step['with']['path'], path)
+      self.assertEqual(step['with']['token'], '${{ secrets.SOURCE_REPO_TOKEN || github.token }}')
+    self.assertEqual(text.count('secrets.'), 2)
+    self.assertEqual(text.count('GH_TOKEN:'), 2)
     self.assertLess(steps.index(source_checkout), steps.index(download))
     self.assertIn('prepare_visionworkshop_modular_release.py', text)
     self.assertIn('sha256sum --check SHA256SUMS.txt', text)

@@ -40,7 +40,7 @@ jobs:
               "app_sha", "core_version", "max_core_version", "build_id",
               "tag_name", "release_title", "expected_case_count", "release_repo",
           }
-          if set(request) != required:
+          if set(request) not in (required, required | {"reuse_baseline"}):
               raise SystemExit("Release request fields differ from the reviewed schema")
           if type(request["candidate_run_id"]) is not int or request["candidate_run_id"] <= 0:
               raise SystemExit("Invalid candidate run ID")
@@ -82,6 +82,9 @@ jobs:
           from pathlib import Path
           run = json.loads(Path(os.environ["RUNNER_TEMP"] + "/candidate-run.json").read_text(encoding="utf-8"))
           expected = {
+              "id": int(os.environ["CANDIDATE_RUN_ID"]),
+              "head_branch": "test/visionworkshop-modular-loader",
+              "path": ".github/workflows/visionworkshop-modular-candidate.yml",
               "status": "completed",
               "conclusion": "success",
               "head_sha": os.environ["CANDIDATE_BUILDER_SHA"],
@@ -91,6 +94,10 @@ jobs:
               if run.get(key) != value:
                   raise SystemExit(f"Candidate run {key} mismatch: {run.get(key)!r}")
           PY
+          for path in .github/workflows/visionworkshop-modular-candidate.yml scripts/verify_visionworkshop_native_preview_upgrade.py scripts/prepare_visionworkshop_modular_release.py; do
+            remote_blob=$(gh api "repos/$GITHUB_REPOSITORY/contents/$path?ref=$CANDIDATE_BUILDER_SHA" --jq .sha)
+            test "$remote_blob" = "$(git hash-object "$path")"
+          done
           git fetch --no-tags origin master
           git merge-base --is-ancestor "$CANDIDATE_BUILDER_SHA" FETCH_HEAD || {
             echo "::error::Candidate builder commit is not merged into master"
@@ -118,6 +125,35 @@ jobs:
           test "$(git -C app rev-parse HEAD)" = "$APP_SHA"
           test -f app/docs/offline-modules.md
 
+      - name: Bind successful Preview preflight to this exact release request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Review and commit this small pin alongside the publish request, only after preflight succeeds.
+          pin=ci/visionworkshop-modular-preview-proof.json
+          run_id=$(jq -er '.run_id | numbers | select(. > 0 and floor == .)' "$pin")
+          attempt=$(jq -er '.attempt | numbers | select(. > 0 and floor == .)' "$pin")
+          head=$(jq -er '.sha | strings | select(test("^[0-9a-f]{40}$"))' "$pin")
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" |
+            jq -e --arg head "$head" --argjson attempt "$attempt" --argjson id "$run_id" '
+              .id == $id and .run_attempt == $attempt and .head_sha == $head and .event == "push" and
+              .head_branch == "test/visionworkshop-modular-loader" and
+              .path == ".github/workflows/visionworkshop-modular-preview-preflight.yml" and
+              .status == "completed" and .conclusion == "success"' >/dev/null
+          for path in .github/workflows/visionworkshop-modular-preview-preflight.yml scripts/verify_visionworkshop_preview_upgrade.py; do
+            remote_blob=$(gh api "repos/$GITHUB_REPOSITORY/contents/$path?ref=$head" --jq .sha)
+            test "$remote_blob" = "$(git hash-object "$path")"
+          done
+          gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name "visionworkshop-modular-preview-preflight-$run_id-$attempt" --dir "$RUNNER_TEMP/verified-preflight"
+          proof="$RUNNER_TEMP/verified-preflight"
+          cmp <(jq -S . "$proof/verified-request.json") <(jq -S . ci/visionworkshop-modular-release-request.json)
+          jq -e --argjson run "$CANDIDATE_RUN_ID" --argjson attempt "$CANDIDATE_RUN_ATTEMPT" --arg app "$APP_SHA" --arg builder "$CANDIDATE_BUILDER_SHA" '
+            .status == "PASS" and .candidate_run == $run and .candidate_attempt == $attempt and
+            .app_sha == $app and .builder_sha == $builder and .required_module_download_bytes == 0 and
+            .old_and_new_clients_select_no_module_archives == true' "$proof/upgrade-content-comparison.json" >/dev/null
+
       - name: Download the exact candidate artifacts
         env:
           GH_TOKEN: ${{ github.token }}
@@ -128,11 +164,19 @@ jobs:
       - name: Prepare and verify release assets
         shell: bash
         run: |
+          set -euo pipefail
+          baseline_args=()
+          if jq -e '.reuse_baseline != null' ci/visionworkshop-modular-release-request.json >/dev/null; then
+            baseline_args=(--baseline-index "$RUNNER_TEMP/verified-preflight/baseline-index.json")
+          fi
           python -I -S -B scripts/prepare_visionworkshop_modular_release.py \
             --artifacts-root "$RUNNER_TEMP/visionworkshop-artifacts" \
+            "${baseline_args[@]}" \
             --request ci/visionworkshop-modular-release-request.json \
             --install-guide app/docs/offline-modules.md \
             --output "$RUNNER_TEMP/visionworkshop-release-assets"
+          cmp "$RUNNER_TEMP/verified-preflight/module-index.json" "$RUNNER_TEMP/visionworkshop-release-assets/module-index.json"
+          (cd "$RUNNER_TEMP/visionworkshop-release-assets" && sha256sum --check SHA256SUMS.txt)
           find "$RUNNER_TEMP/visionworkshop-release-assets" -maxdepth 1 -type f -printf '%f\n' | sort \
             > "$RUNNER_TEMP/expected-release-assets.txt"
 
@@ -172,7 +216,18 @@ jobs:
           from pathlib import Path
           release = json.loads(Path(os.environ["RUNNER_TEMP"] + "/draft-release.json").read_text(encoding="utf-8"))
           expected = set(Path(os.environ["RUNNER_TEMP"] + "/expected-release-assets.txt").read_text(encoding="utf-8").splitlines())
-          actual = {asset["name"] for asset in release.get("assets", [])}
+          import hashlib
+          assets = release.get("assets", [])
+          actual = {asset["name"] for asset in assets}
+          local = Path(os.environ["RUNNER_TEMP"]) / "visionworkshop-release-assets"
+          if len(assets) != len(expected) or actual != expected:
+              raise SystemExit("Release asset names/count mismatch")
+          for asset in assets:
+              path = local / asset["name"]
+              with path.open("rb") as stream:
+                  digest = hashlib.file_digest(stream, "sha256").hexdigest()
+              if asset.get("digest") != "sha256:" + digest or asset.get("size") != path.stat().st_size:
+                  raise SystemExit("Uploaded Release asset digest or size mismatch: " + asset["name"])
           if release.get("tagName") != os.environ["TAG_NAME"] or release.get("isDraft") is not True or release.get("isPrerelease") is not True:
               raise SystemExit("Draft Preview identity/channel verification failed")
           if actual != expected:
@@ -200,7 +255,18 @@ jobs:
           from pathlib import Path
           release = json.loads(Path(os.environ["RUNNER_TEMP"] + "/published-release.json").read_text(encoding="utf-8"))
           expected = set(Path(os.environ["RUNNER_TEMP"] + "/expected-release-assets.txt").read_text(encoding="utf-8").splitlines())
-          actual = {asset["name"] for asset in release.get("assets", [])}
+          import hashlib
+          assets = release.get("assets", [])
+          actual = {asset["name"] for asset in assets}
+          local = Path(os.environ["RUNNER_TEMP"]) / "visionworkshop-release-assets"
+          if len(assets) != len(expected) or actual != expected:
+              raise SystemExit("Release asset names/count mismatch")
+          for asset in assets:
+              path = local / asset["name"]
+              with path.open("rb") as stream:
+                  digest = hashlib.file_digest(stream, "sha256").hexdigest()
+              if asset.get("digest") != "sha256:" + digest or asset.get("size") != path.stat().st_size:
+                  raise SystemExit("Uploaded Release asset digest or size mismatch: " + asset["name"])
           if release.get("tagName") != os.environ["TAG_NAME"] or release.get("isDraft") is not False or release.get("isPrerelease") is not True:
               raise SystemExit("Published Preview identity/channel verification failed")
           if actual != expected:

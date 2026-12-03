@@ -29,6 +29,22 @@ MAX_MODULE_ARTIFACT_BYTES = MAX_MODULE_ARCHIVE_BYTES + 1024**2
 MAX_EVIDENCE_ARTIFACT_BYTES = 128 * 1024**2
 
 
+class ModuleContentChanged(BuildConfigError):
+  """Verified, but not the same compatible module. Build the fresh payload instead."""
+
+
+def compatibleReleasePair(original: dict, expected: dict, core: dict, contract) -> bool:
+  # A release bump may move the generated floor to the target Core, never widen the
+  # original compatibility ceiling or overwrite an explicit independent module version.
+  if (original['version'], original['core_versions']) == (expected['version'], expected['core_versions']):
+    return True
+  old, new = original['core_versions'], expected['core_versions']
+  return (original['version'] == old['min'] and expected['version'] == new['min'] == core['version']
+          and old['max_exclusive'] == new['max_exclusive']
+          and contract.stable_version(old['min']) < contract.stable_version(core['version'])
+          < contract.stable_version(old['max_exclusive']))
+
+
 def writeJson(path: Path, value: dict) -> None:
   path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 
@@ -134,9 +150,12 @@ def prepareReuse(runId: int, attempt: int, output: Path) -> dict:
     summaryBytes = readEvidenceMember(archive, SUMMARY_MEMBER)
     productBytes = readEvidenceMember(archive, PRODUCT_MEMBER, optional=True)
     inventoryBytes = readEvidenceMember(archive, INVENTORY_MEMBER)
+    indexBytes = readEvidenceMember(archive, 'modular-candidate/reports/module-index.json', optional=True)
   temporary.unlink()
   (output / 'source-build-summary.json').write_bytes(summaryBytes)
   (output / 'source-installed-distributions.json').write_bytes(inventoryBytes)
+  if indexBytes is not None:
+    (output / 'source-module-index.json').write_bytes(indexBytes)
   summary = json.loads(summaryBytes)
   if (summary.get('status') != 'BUILT'
       or summary.get('core', {}).get('build', {}).get('packager_sha') != run['head_sha']):
@@ -214,8 +233,19 @@ def readReuseSource(root: Path, contract, expectedModules: set[str]) -> dict:
   summary = readJson(path)
   if path.stat().st_size != record['size'] or fileHash(path) != record['sha256']:
     raise BuildConfigError('The source build report changed after verified artifact extraction')
+  buildId = summary['core']['build']['build_id']
+  if buildId != 'candidate-' + suffix:
+    # Release candidates have a versioned build ID instead of a run-number label.
+    # Bind it to the original index extracted from this same digest-verified artifact.
+    indexPath = root / 'source-module-index.json'
+    index = readJson(indexPath)
+    record = summary.get('module_index', {})
+    if (not re.fullmatch(re.escape(summary['core']['version']) + r'\+preview[1-9][0-9]*', buildId)
+        or record.get('verified') is not True or indexPath.stat().st_size != record.get('bytes')
+        or fileHash(indexPath) != record.get('sha256') or index.get('build') != summary['core']['build']
+        or index.get('core', {}).get('manifest_sha256') != summary['core_sha256']):
+      raise BuildConfigError('Source Preview identity differs from its original module index')
   if (summary.get('status') != 'BUILT' or summary['core']['build']['packager_sha'] != run['head_sha']
-      or summary['core']['build']['build_id'] != 'candidate-' + suffix
       or summary.get('core_sha256') != contract.manifest_digest(summary['core'])
       or summary.get('source', {}).get('commit') != summary['core']['build']['app_sha']
       or summary.get('packager', {}).get('commit') != run['head_sha']

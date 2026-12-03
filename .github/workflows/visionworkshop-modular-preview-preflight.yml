@@ -6,7 +6,6 @@ on:
       - test/visionworkshop-modular-loader
     paths:
       - 'ci/visionworkshop-modular-preview-preflight.json'
-      - '.github/workflows/visionworkshop-modular-preview-preflight.yml'
 
 permissions:
   contents: read
@@ -145,6 +144,7 @@ jobs:
           python -I -S -B scripts/verify_visionworkshop_preview_upgrade.py \
             --baseline "$RUNNER_TEMP/visionworkshop-baseline" \
             --candidate "$RUNNER_TEMP/visionworkshop-artifacts" \
+            --request ci/visionworkshop-modular-preview-preflight.json \
             --candidate-app candidate-app --baseline-app baseline-app \
             --output preflight-evidence/upgrade-content-comparison.json
 
@@ -158,19 +158,28 @@ jobs:
       - name: Prepare and verify release assets without publication
         shell: bash
         run: |
-          set -o pipefail
+          set -euo pipefail
+          baseline_args=()
+          if jq -e '.reuse_baseline != null' ci/visionworkshop-modular-preview-preflight.json >/dev/null; then
+            baseline_index="$RUNNER_TEMP/visionworkshop-baseline/visionworkshop-module-index-46133440850-1/module-index.json"
+            baseline_args=(--baseline-index "$baseline_index")
+            cp "$baseline_index" preflight-evidence/baseline-index.json
+          fi
           python -I -S -B candidate-builder/scripts/prepare_visionworkshop_modular_release.py \
             --artifacts-root "$RUNNER_TEMP/visionworkshop-artifacts" \
+            "${baseline_args[@]}" \
             --request "ci/visionworkshop-modular-preview-preflight.json" \
             --install-guide candidate-app/docs/offline-modules.md \
             --output "$RUNNER_TEMP/visionworkshop-release-assets" | tee "$RUNNER_TEMP/preflight-result.json"
           (cd "$RUNNER_TEMP/visionworkshop-release-assets" && sha256sum --check SHA256SUMS.txt)
           mkdir -p preflight-evidence
+          cp ci/visionworkshop-modular-preview-preflight.json preflight-evidence/verified-request.json
           cp "$RUNNER_TEMP/preflight-result.json" "$RUNNER_TEMP/candidate-artifacts.json" "$RUNNER_TEMP/candidate-run.json" preflight-evidence/
           cp "$RUNNER_TEMP/visionworkshop-release-assets/"{SHA256SUMS.txt,module-index.json,visionworkshop-modular-release-identity.json,INSTALL.md,RELEASE_NOTES.md} preflight-evidence/
           printf '%s\n' 'Asset preparation only: merged-source and publication gates have NOT_RUN; no Release created.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload preflight evidence only
+        if: ${{ !cancelled() && hashFiles('preflight-evidence/**') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: visionworkshop-modular-preview-preflight-${{ github.run_id }}-${{ github.run_attempt }}

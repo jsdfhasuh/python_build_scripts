@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -11,9 +12,6 @@ LAUNCHER = "324073e413b7e26e1f9fc4adc497e6f7fa04dc0200dfdeb54f22437e828f6c4d"
 BASE = (46133440850, "59230ee4e6fb68557a6fdb382826568b5d541fec", "403d4b5ff0e2e0965a48824f7e5c25946fd18a4f",
         "1.0.42", "bdb1e057a2a6ebc26191affa3be806f921474b6f30357fe9a9a592d17a26288a",
         "e6aa54a8d8b61d4dec101d9a0d33daf604364883e8f7bfb9911f75a9cb35c62a")
-TARGET = (46855173515, "e2fbacfaca8755d89ce84d2b4d21d849889c0963", "37457c26fec37e98f035617ad63c3518c5a81c03",
-          "1.0.43", "bd69e27c7b1482aca0cbf6eafe193e0d92efffbe8a3c81eb9095d36904bfd216",
-          "b348bc31ec274b1fe391c640ecf7990e84fc76a6438e1448557725f413b91e45")
 
 
 def require(ok, message):
@@ -34,17 +32,19 @@ def read(path, expected=None):
     return json.loads(raw)
 
 
-def load(root, identity, contract, updater):
+def load(root, identity, contract, updater, *, attempt=1, reused=False):
     run, app, builder, version, build_sha, index_sha = identity
-    build_dir = root / f"visionworkshop-modular-evidence-{run}-1"
-    index_dir = root / f"visionworkshop-module-index-{run}-1"
+    build_dir = root / f"visionworkshop-modular-evidence-{run}-{attempt}"
+    index_dir = root / f"visionworkshop-module-index-{run}-{attempt}"
     build = read(exact(build_dir, "modular-build-summary.json"), build_sha)
-    index = read(exact(index_dir, "module-index.json"), index_sha)
+    index_path = exact(index_dir, "module-index.json")
+    index = read(index_path, index_sha)
+    index_sha = hashlib.sha256(index_path.read_bytes()).hexdigest()
     manifests = read(exact(build_dir, "module-manifests.json"))
     expected = {"app_sha": app, "packager_sha": builder, "build_id": version + "+preview1"}
     core = build["core"]
     require(build["status"] == "BUILT" and build["published"] is False
-            and build["module_reuse"]["enabled"] is False, "Expected fresh unpublished build")
+            and build["module_reuse"]["enabled"] is reused, "Unpublished build or reuse binding mismatch")
     require(build["source"]["commit"] == app and build["packager"]["commit"] == builder
             and core["build"] == expected and index["build"] == expected
             and core["version"] == version, "Build identity mismatch")
@@ -61,8 +61,12 @@ def load(root, identity, contract, updater):
             and set(indexed) == set(archives) == set(manifests) == set(core["catalog"]),
             "Module catalog mismatch")
     for name, manifest in manifests.items():
-        require(manifest["module_id"] == name and manifest["build"] == expected
-                and manifest["version"] == version, f"Module identity mismatch: {name}")
+        entry = indexed[name]
+        require(entry["build"] == expected and entry["version"] == version, f"Core routing identity mismatch: {name}")
+        module_identity = entry.get("module_identity", {"build": entry["build"], "version": entry["version"]})
+        require(manifest["module_id"] == name and module_identity == {
+            "build": manifest["build"], "version": manifest["version"]
+        }, f"Module identity mismatch: {name}")
         require(contract.manifest_digest(manifest) == indexed[name]["manifest_sha256"]
                 == archives[name]["manifest_sha256"], f"Manifest digest mismatch: {name}")
         require(indexed[name]["archive"]["sha256"] == archives[name]["sha256"]
@@ -74,7 +78,7 @@ def load(root, identity, contract, updater):
 
 def main():
     parser = argparse.ArgumentParser()
-    for arg in ("baseline", "candidate", "candidate-app", "baseline-app", "output"):
+    for arg in ("baseline", "candidate", "candidate-app", "baseline-app", "request", "output"):
         parser.add_argument("--" + arg, required=True, type=Path)
     args = parser.parse_args()
     sys.path.insert(0, str(args.candidate_app.resolve()))
@@ -86,23 +90,36 @@ def main():
     sys.modules[old_spec.name] = old_updater
     old_spec.loader.exec_module(old_updater)
 
+    request = read(args.request)
+    target = (request["candidate_run_id"], request["app_sha"], request["candidate_builder_sha"],
+              request["core_version"], None, None)
+    attempt = request["candidate_run_attempt"]
+    require(all(type(x) is int and x > 0 for x in (target[0], attempt)) and
+            all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in target[1:3]), "Invalid pinned candidate")
+    require(request["build_id"] == target[3] + "+preview1" and request["tag_name"] == "v" + target[3] + "-preview.1",
+            "Wrong Preview request identity")
     report = {"status": "FAIL", "scope": "Original CI manifest comparison, not desktop online execution",
-              "baseline_run": BASE[0], "candidate_run": TARGET[0], "modules": []}
+              "baseline_run": BASE[0], "candidate_run": target[0], "candidate_attempt": attempt, "app_sha": target[1], "builder_sha": target[2], "modules": []}
     try:
         old_core, old_index, old = load(args.baseline, BASE, contract, old_updater)
-        new_core, new_index, new = load(args.candidate, TARGET, contract, updater)
+        require(request.get("reuse_baseline") == {"run_id": BASE[0], "run_attempt": 1, "index_sha256": BASE[5]},
+                "This Core-only release requires the reviewed 1.0.42 archive baseline")
+        new_core, new_index, new = load(args.candidate, target, contract, updater, attempt=attempt, reused=True)
         require(old_core["catalog"] == new_core["catalog"] and old_core["python"] == new_core["python"],
                 "Core catalog or ABI changed")
-        old_updater.validate_module_index(new_index, {"tag_name": "v1.0.43-preview.1", "prerelease": True})
+        old_updater.validate_module_index(new_index, {"tag_name": request["tag_name"], "prerelease": True})
         report["old_updater_accepts_new_index"] = True
         contract.validate_module_set(new_core, old)
         report["old_modules_compatible_with_new_core"] = True
         report["dependency_lock_sha256"] = LOCK
         report["core_update_launcher_sha256"] = LAUNCHER
         entries = {x["module_id"]: x for x in new_index["modules"]}
+        baseline_entries = {x["module_id"]: x for x in old_index["modules"]}
         installed, contents = {}, {}
         for name in sorted(old):
             a, b = old[name], new[name]
+            require(a == b and baseline_entries[name]["archive"] == entries[name]["archive"],
+                    f"Original installed manifest/ZIP not preserved: {name}")
             installed[name] = contract.manifest_digest(a)
             contents[name] = contract.module_content_digest(a)
             new_digest = contract.module_content_digest(b)
@@ -125,11 +142,14 @@ def main():
             subset = {name for i, name in enumerate(names) if mask & (1 << i)}
             if any(not set(old[name]["requires"]) <= subset for name in subset):
                 continue
+            require(not old_updater._required_module_updates(new_index, {name: installed[name] for name in subset}),
+                    f"1.0.42 client would redownload a module: {sorted(subset)}")
             required = updater._required_module_updates(new_index,
                 {name: installed[name] for name in subset}, {name: contents[name] for name in subset})
             require(not required, f"Unexpected module downloads: {sorted(subset)} -> {required}")
             checked += 1
         report["dependency_closed_install_sets_checked"] = checked
+        report["old_and_new_clients_select_no_module_archives"] = True
         report["required_module_download_bytes"] = 0
         report["core_download_bytes"] = new_index["core"]["archive"]["bytes"]
         report["status"] = "PASS"

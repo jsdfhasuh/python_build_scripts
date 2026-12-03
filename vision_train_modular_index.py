@@ -168,10 +168,16 @@ def buildIndexDocument(summary: dict, directory: Path, contract) -> dict:
   moduleEntries = []
   for name in sorted(manifests):
     manifest = manifests[name]
-    moduleEntries.append({**{key: manifest[key] for key in MODULE_FIELDS},
+    entry = {**{key: manifest[key] for key in MODULE_FIELDS},
       'label': core['catalog'][name]['label'], 'manifest_sha256': contract.manifest_digest(manifest),
       'content_sha256': contract.module_content_digest(manifest),
-      'archive': archives[name]})
+      'archive': archives[name]}
+    # Shipped 1.0.42 checks these projections before offering its Core-only update.
+    # The manifest hash and module_identity still describe the actual ZIP bytes.
+    if (manifest['version'], manifest['build']) != (core['version'], core['build']):
+      entry['module_identity'] = {key: manifest[key] for key in ('version', 'build')}
+      entry.update(version=core['version'], build=core['build'])
+    moduleEntries.append(entry)
   return {
     'type': 'visionworkshop-module-index', 'schema_version': INDEX_SCHEMA,
     'protocol_version': core['protocol_version'], 'module_api': core['module_api'],

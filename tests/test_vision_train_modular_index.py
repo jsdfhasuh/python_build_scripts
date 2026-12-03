@@ -146,8 +146,10 @@ class ModuleIndexTests(unittest.TestCase):
     self.assertEqual(document['core']['manifest_sha256'], self.summary['core_sha256'])
     self.assertEqual(document['core']['version'], '1.2.0')
     self.assertEqual(document['modules'][0]['module_id'], 'resource.example')
-    self.assertTrue(all(item['build'] == self.oldBuild for item in document['modules']))
-    self.assertTrue(all(item['version'] == '1.0.0' for item in document['modules']))
+    self.assertTrue(all(item['build'] == self.newBuild for item in document['modules']))
+    self.assertTrue(all(item['version'] == '1.2.0' for item in document['modules']))
+    self.assertTrue(all(item['module_identity'] == {'version': '1.0.0', 'build': self.oldBuild}
+                        for item in document['modules']))
     for item in document['modules']:
       self.assertEqual(item['content_sha256'],
                        self.contract.module_content_digest(self.manifests[item['module_id']]))
@@ -187,7 +189,7 @@ class ModuleIndexTests(unittest.TestCase):
   def test_index_cannot_claim_different_compatibility_deps_or_builds(self):
     original = self.write()
     changes = {
-      'new_module_build': lambda value: value['modules'][0].update(build=self.newBuild),
+      'new_module_build': lambda value: value['modules'][0]['module_identity'].update(build=self.newBuild),
       'lock': lambda value: value.update(dependency_lock_sha256='e' * 64),
       'abi': lambda value: value['python'].update(abi='cp313'),
       'core': lambda value: value['core'].update(manifest_sha256='f' * 64),

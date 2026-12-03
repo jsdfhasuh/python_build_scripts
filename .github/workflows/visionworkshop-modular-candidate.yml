@@ -6,7 +6,6 @@ on:
       - test/visionworkshop-modular-loader
     paths:
       - 'ci/visionworkshop-modular-candidate.json'
-      - '.github/workflows/visionworkshop-modular-candidate.yml'
   workflow_dispatch:
     inputs:
       app_ref:
@@ -249,6 +248,9 @@ jobs:
 
       - name: Install the selected fixed dependency closures
         shell: pwsh
+        env:
+          # pip's Windows distlib script launcher embeds a ZIP __main__.py timestamp.
+          SOURCE_DATE_EPOCH: '946684800'
         run: |
           & $env:RUNTIME_PYTHON -m pip install -c modular-input/constraints.txt -r modular-input/requirements.txt `
             --extra-index-url https://download.pytorch.org/whl/cu128 --report reports/runtime-install.json
@@ -317,6 +319,14 @@ jobs:
           & $env:BUILD_PYTHON packager/scripts/prepare_vision_train_module_reuse.py `
             --run-id $env:REUSE_RUN_ID --attempt $env:REUSE_RUN_ATTEMPT --output modular-reuse
           if ($LASTEXITCODE -ne 0) { throw 'Completed source artifacts failed provenance or byte verification' }
+          if ($env:REUSE_RUN_ID -eq '46133440850' -and $env:REUSE_RUN_ATTEMPT -eq '1') {
+            $meta = gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/15261111937" | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $meta.expired -or $meta.name -ne 'visionworkshop-core-candidate-46133440850-1' -or
+                $meta.workflow_run.id -ne 46133440850 -or $meta.workflow_run.head_sha -ne '403d4b5ff0e2e0965a48824f7e5c25946fd18a4f' -or
+                $meta.digest -ne 'sha256:060b0cdb6f4923c4b4be50f77af60eed07710334f720c78c07a2c14e31f82ccb') { throw 'Unexpected baseline Core artifact' }
+            gh run download 46133440850 --repo $env:GITHUB_REPOSITORY --name $meta.name --dir modular-old-core
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot retrieve the fixed original Core' }
+          }
 
       - name: Construct real Core and independent module ZIPs
         id: build-candidate
@@ -497,6 +507,16 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+      - name: Upgrade original installed Preview and check twice after restart
+        if: ${{ success() && env.REUSE_RUN_ID == '46133440850' && env.REUSE_RUN_ATTEMPT == '1' }}
+        shell: pwsh
+        run: |
+          & $env:BUILD_PYTHON -I -B packager/scripts/verify_visionworkshop_native_preview_upgrade.py run `
+            --summary modular-candidate/reports/modular-build-summary.json `
+            --old-core modular-old-core/VisionWorkshop-Core-1.0.42.zip `
+            --reuse modular-reuse --output modular-upgrade-acceptance
+          if ($LASTEXITCODE -ne 0) { throw 'Original-to-candidate native upgrade failed' }
+
       - name: Exercise actual product EXE and offline module lifecycle
         if: ${{ !cancelled() && steps.build-candidate.outcome == 'success' }}
         shell: pwsh
@@ -524,6 +544,7 @@ jobs:
           path: |
             reports/modular-acceptance.log
             modular-acceptance/reports/**
+            modular-upgrade-acceptance/reports/**
             modular-acceptance/isolated-user/AppData/Local/VisionWorkshop/logs/**
           if-no-files-found: error
           compression-level: 0
