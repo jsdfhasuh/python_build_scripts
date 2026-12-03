@@ -1,0 +1,18 @@
+{
+  "candidate_run_id": 47076933363,
+  "candidate_run_attempt": 1,
+  "candidate_builder_sha": "8b0ddcb3dacb85196d9fa48e9ee0156064ac6d40",
+  "app_sha": "262d34c368a9b1af2bb97c53c35b6635a94d06fd",
+  "core_version": "1.0.44",
+  "max_core_version": "1.1.0",
+  "build_id": "1.0.44+preview1",
+  "tag_name": "v1.0.44-preview.1",
+  "release_title": "VisionWorkshop v1.0.44 Preview 1 - Engineering preflight",
+  "expected_case_count": 26,
+  "release_repo": "jsdfhasuh/emo-vision-train-release",
+  "reuse_baseline": {
+    "release_tag": "v1.0.43-preview.1",
+    "release_id": 467309862,
+    "index_sha256": "114a24b03b622a3085db98316be94bb2c92b5b8d34a3e3f6b8d8b2a85c4924ac"
+  }
+}
