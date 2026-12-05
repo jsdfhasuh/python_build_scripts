@@ -74,14 +74,16 @@ class WorkflowSafetyTests(unittest.TestCase):
               (path.name == 'release-emo-master.yml' and jobName in ('package', 'release'))):
             self.assertEqual(job['permissions'], {'contents': 'write'})
           elif path.name == 'windows-package-mainline-v2.yml' and jobName == 'windows':
-            self.assertEqual(job['permissions'], {'contents': 'read', 'issues': 'read'})
-            receivers = [step for step in job['steps']
-                         if 'mailbox-token' in step.get('with', {})]
-            self.assertEqual(len(receivers), 1)
-            receiver = receivers[0]
-            self.assertEqual(receiver['uses'], './controller/.github/actions/controlled-source')
-            self.assertEqual(receiver['if'], "inputs.controlled_delivery != ''")
-            self.assertEqual(receiver['with']['mailbox-token'], '${{ github.token }}')
+            self.assertEqual(job['permissions'], {'contents': 'read'})
+            self.assertEqual(job['environment'], 'emo-product-source-readonly')
+            key = '${{ secrets.EMO_PRODUCT_SOURCE_DEPLOY_KEY }}'
+            self.assertEqual(str(job).count(key), 1)
+            (checkout,) = [s for s in job['steps'] if s.get('with', {}).get('ssh-key') == key]
+            self.assertRegex(checkout['uses'], r'^actions/checkout@[0-9a-f]{40}$')
+            self.assertEqual(checkout['with']['repository'], 'jsdfhasuh/emo_master')
+            self.assertEqual(checkout['with']['ref'], '${{ inputs.product_sha }}')
+            self.assertIs(checkout['with']['ssh-strict'], True)
+            self.assertIs(checkout['with']['persist-credentials'], False)
           elif ((path.name == 'visionworkshop-modular-candidate.yml'
                  and jobName == 'windows-modular-candidate') or
                 (path.name == 'visionworkshop-modular-preview-release.yml'
