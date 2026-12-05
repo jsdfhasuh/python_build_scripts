@@ -1,4 +1,4 @@
-name: Windows build-only V2 (inert until called)
+name: Windows BuildOnly (native checkout, encrypted private packages)
 on:
   workflow_call:
     inputs:
@@ -9,11 +9,6 @@ on:
       recipient:
         type: string
         required: true
-      controlled_delivery:
-        description: Nonsecret Broker slot commitments; signed URLs and keys are never workflow inputs.
-        type: string
-        required: false
-        default: ''
       designer_only:
         description: Run only the additional Designer frozen proof
         type: boolean
@@ -31,44 +26,36 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Refuse ambiguous or disabled source delivery
+      - name: Verify exactly one BuildOnly target
         shell: bash
         env:
-          DELIVERY: ${{ inputs.controlled_delivery }}
-          MODE: ${{ vars.EMO_CI_CONTROLLED_SOURCE_ENABLED }}
-        run: |
-          case "$MODE" in
-            ''|false) test -z "$DELIVERY" ;;
-            true) test -n "$DELIVERY" ;;
-            *) exit 1 ;;
-          esac
-      - name: Reject incompatible target selections
-        if: inputs.designer_only && inputs.runtime_only
-        run: exit 1
+          DESIGNER: ${{ inputs.designer_only }}
+          RUNTIME: ${{ inputs.runtime_only }}
+        run: test "$DESIGNER" != "$RUNTIME"
   windows:
-    # Only the controlled receiver reads its bound public Issue mailbox.
+    environment: emo-product-source-readonly
     permissions:
       contents: read
-      issues: read
     needs: validate_selection
     if: >-
       github.repository == 'jsdfhasuh/emo_master_ci' &&
       github.repository_id == '1468905732' &&
       github.event_name == 'workflow_dispatch' &&
-        startsWith(github.ref, 'refs/tags/ci-worker-') &&
-        ((inputs.runtime_only && !inputs.designer_only &&
-          startsWith(github.workflow_ref, 'jsdfhasuh/emo_master_ci/.github/workflows/dispatch-runtime-windows-candidate.yml@refs/tags/ci-worker-')) ||
-         (inputs.designer_only && !inputs.runtime_only &&
-          startsWith(github.workflow_ref, 'jsdfhasuh/emo_master_ci/.github/workflows/dispatch-windows-package-candidate.yml@refs/tags/ci-worker-'))) &&
-        github.workflow_sha == vars.EMO_CI_CANDIDATE_WORKER_SHA &&
-        github.actor_id == vars.EMO_CI_CANDIDATE_BROKER_ACTOR_ID &&
-        github.run_attempt == '1'
+      ((inputs.runtime_only && !inputs.designer_only &&
+        github.workflow_ref == 'jsdfhasuh/emo_master_ci/.github/workflows/dispatch-runtime-windows-candidate.yml@refs/tags/ci-worker-native-runtime-buildonly-ssh-v1' &&
+        github.ref == 'refs/tags/ci-worker-native-runtime-buildonly-ssh-v1' && github.sha == vars.EMO_CI_NATIVE_RUNTIME_BUILDONLY_WORKER_SHA) ||
+       (inputs.designer_only && !inputs.runtime_only &&
+        github.workflow_ref == 'jsdfhasuh/emo_master_ci/.github/workflows/dispatch-windows-package-candidate.yml@refs/tags/ci-worker-native-designer-validation-ssh-v1' &&
+        github.ref == 'refs/tags/ci-worker-native-designer-validation-ssh-v1' && github.sha == vars.EMO_CI_NATIVE_DESIGNER_VALIDATION_WORKER_SHA)) &&
+      github.workflow_sha == github.sha &&
+      github.actor_id == vars.EMO_CI_CANDIDATE_BROKER_ACTOR_ID &&
+      github.run_attempt == '1'
     runs-on: windows-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ fromJSON(inputs.designer_only && '["emo-master"]' || inputs.runtime_only && '["emo-master-runtime"]' || '["emo-master","emo-master-runtime"]') }}
+        target: ${{ fromJSON(inputs.designer_only && '["emo-master"]' || '["emo-master-runtime"]') }}
     steps:
       - name: Enforce approved V2 recipient before checkout
         id: v2_gate
@@ -94,7 +81,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: jsdfhasuh/python_build_scripts
-          ref: e0204fe6fe83b0f31818d88e4f296c70e230d172
+          ref: 91766f6d18ca9a333f64cf1c6030202457ec4a8a
           path: packager
           persist-credentials: false
 
@@ -168,36 +155,7 @@ jobs:
           Add-Content -Path $env:GITHUB_OUTPUT -Value "installer_enabled=$($installerEnabled.ToString().ToLowerInvariant())"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "inno_version=$innoVersion"
 
-      - name: Checkout immutable caller controller (controlled delivery only)
-        if: inputs.controlled_delivery != ''
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: jsdfhasuh/emo_master_ci
-          ref: ${{ github.workflow_sha }}
-          path: controller
-          persist-credentials: false
-
-      - name: Receive authenticated product checkout
-        if: inputs.controlled_delivery != ''
-        uses: ./controller/.github/actions/controlled-source
-        with:
-          delivery: ${{ inputs.controlled_delivery }}
-          lane: ${{ inputs.designer_only && 'designer-validation' || 'runtime-buildonly' }}
-          execution-sha: ${{ inputs.product_sha }}
-          mailbox-issue: ${{ vars.EMO_CI_CONTROLLED_SOURCE_MAILBOX_ISSUE }}
-          actor-id: ${{ vars.EMO_CI_CANDIDATE_BROKER_ACTOR_ID }}
-          mailbox-token: ${{ github.token }}
-
-      - name: Install verified checkout in original build location
-        if: inputs.controlled_delivery != ''
-        shell: pwsh
-        run: |
-          $workspace = $env:GITHUB_WORKSPACE
-          # Move on the same volume; never refetch or use a public checkout fallback.
-          [IO.Directory]::Move((Join-Path $workspace 'product'), (Join-Path $workspace 'source'))
-
-      - name: Checkout source
-        if: inputs.controlled_delivery == ''
+      - name: Check out exact product commit with read-only SSH
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: jsdfhasuh/emo_master
@@ -205,6 +163,8 @@ jobs:
           path: source
           submodules: recursive
           fetch-depth: 0
+          ssh-key: ${{ secrets.EMO_PRODUCT_SOURCE_DEPLOY_KEY }}
+          ssh-strict: true
           persist-credentials: false
 
       - name: Record Runtime build identity
@@ -213,7 +173,7 @@ jobs:
         env:
           SOURCE_REPO: ${{ steps.config.outputs.source_repo }}
           REQUESTED_SOURCE_REF: ${{ inputs.product_sha }}
-          REQUESTED_PACKAGER_REF: e0204fe6fe83b0f31818d88e4f296c70e230d172
+          REQUESTED_PACKAGER_REF: 91766f6d18ca9a333f64cf1c6030202457ec4a8a
           PUBLISH_RELEASE_INPUT: 'false'
         run: |
           $sourceSha = git -C source rev-parse HEAD
@@ -258,23 +218,13 @@ jobs:
         env:
           CI_EXTRA_PACKAGES: ${{ steps.config.outputs.ci_extra_packages }}
         run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'package-private-logs'
-          New-Item -ItemType Directory $dir -Force | Out-Null
-          $log = Join-Path $dir 'phase-1.log'
-          try {
-            & {
-              $ErrorActionPreference = 'Stop'
-              $PSNativeCommandUseErrorActionPreference = $true
-              python -m pip install --upgrade pip
-              python -m pip install -r requirements.txt
-              if ($env:CI_EXTRA_PACKAGES.Trim()) {
-                $packages = $env:CI_EXTRA_PACKAGES -split ' '
-                python -m pip install @packages
-              }
-            } *> $log
-          } catch {
-            $_ | Out-String | Add-Content -LiteralPath $log
-            throw 'Package phase failed; use V2 encrypted diagnostics'
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          if ($env:CI_EXTRA_PACKAGES.Trim()) {
+            $packages = $env:CI_EXTRA_PACKAGES -split ' '
+            python -m pip install @packages
           }
 
       - name: Runtime source regression
@@ -285,21 +235,11 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           PYTHONUTF8: '1'
         run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'package-private-logs'
-          New-Item -ItemType Directory $dir -Force | Out-Null
-          $log = Join-Path $dir 'phase-2.log'
-          try {
-            & {
-              $ErrorActionPreference = 'Stop'
-              $PSNativeCommandUseErrorActionPreference = $true
-              python -m pip install -r requirements-dev.txt
-              if ($LASTEXITCODE -ne 0) { throw 'Cannot install Runtime test dependencies' }
-              ./scripts/validate_runtime_source.ps1 -ReportDirectory ../packager/release-output/source-check
-            } *> $log
-          } catch {
-            $_ | Out-String | Add-Content -LiteralPath $log
-            throw 'Package phase failed; use V2 encrypted diagnostics'
-          }
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install -r requirements-dev.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot install Runtime test dependencies' }
+          ./scripts/validate_runtime_source.ps1 -ReportDirectory ../packager/release-output/source-check
 
       - name: Install pinned Inno Setup
         if: steps.config.outputs.installer_enabled == 'true'
@@ -307,41 +247,31 @@ jobs:
         env:
           INNO_VERSION: ${{ steps.config.outputs.inno_version }}
         run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'package-private-logs'
-          New-Item -ItemType Directory $dir -Force | Out-Null
-          $log = Join-Path $dir 'phase-3.log'
-          try {
-            & {
-              $ErrorActionPreference = 'Stop'
-              $PSNativeCommandUseErrorActionPreference = $true
-              $versionSlug = $env:INNO_VERSION.Replace('.', '_')
-              $downloadUrl = "https://github.com/jrsoftware/issrc/releases/download/is-$versionSlug/innosetup-$env:INNO_VERSION.exe"
-              $installerPath = Join-Path $env:RUNNER_TEMP "innosetup-$env:INNO_VERSION.exe"
-              $installDir = Join-Path $env:RUNNER_TEMP "InnoSetup-$versionSlug"
-              Invoke-WebRequest -Uri $downloadUrl -OutFile $installerPath
-              $signature = Get-AuthenticodeSignature -LiteralPath $installerPath
-              if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Pyrsys B\.V\.') {
-                throw "Invalid Inno Setup Authenticode signature: $($signature.Status) $($signature.SignerCertificate.Subject)"
-              }
-              $process = Start-Process `
-                -FilePath $installerPath `
-                -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/DIR=$installDir") `
-                -WindowStyle Hidden `
-                -Wait `
-                -PassThru
-              if ($process.ExitCode -ne 0) {
-                throw "Inno Setup installation failed with exit code $($process.ExitCode)"
-              }
-              $isccPath = Join-Path $installDir 'ISCC.exe'
-              if (-not (Test-Path -LiteralPath $isccPath -PathType Leaf)) {
-                throw "ISCC.exe was not installed: $isccPath"
-              }
-              Add-Content -Path $env:GITHUB_ENV -Value "ISCC_PATH=$isccPath"
-            } *> $log
-          } catch {
-            $_ | Out-String | Add-Content -LiteralPath $log
-            throw 'Package phase failed; use V2 encrypted diagnostics'
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $versionSlug = $env:INNO_VERSION.Replace('.', '_')
+          $downloadUrl = "https://github.com/jrsoftware/issrc/releases/download/is-$versionSlug/innosetup-$env:INNO_VERSION.exe"
+          $installerPath = Join-Path $env:RUNNER_TEMP "innosetup-$env:INNO_VERSION.exe"
+          $installDir = Join-Path $env:RUNNER_TEMP "InnoSetup-$versionSlug"
+          Invoke-WebRequest -Uri $downloadUrl -OutFile $installerPath
+          $signature = Get-AuthenticodeSignature -LiteralPath $installerPath
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Pyrsys B\.V\.') {
+            throw "Invalid Inno Setup Authenticode signature: $($signature.Status) $($signature.SignerCertificate.Subject)"
           }
+          $process = Start-Process `
+            -FilePath $installerPath `
+            -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/DIR=$installDir") `
+            -WindowStyle Hidden `
+            -Wait `
+            -PassThru
+          if ($process.ExitCode -ne 0) {
+            throw "Inno Setup installation failed with exit code $($process.ExitCode)"
+          }
+          $isccPath = Join-Path $installDir 'ISCC.exe'
+          if (-not (Test-Path -LiteralPath $isccPath -PathType Leaf)) {
+            throw "ISCC.exe was not installed: $isccPath"
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "ISCC_PATH=$isccPath"
 
       - name: Build Windows artifacts
         env:
@@ -350,22 +280,12 @@ jobs:
         shell: pwsh
         working-directory: packager
         run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'package-private-logs'
-          New-Item -ItemType Directory $dir -Force | Out-Null
-          $log = Join-Path $dir 'phase-4.log'
-          try {
-            & {
-              $ErrorActionPreference = 'Stop'
-              $PSNativeCommandUseErrorActionPreference = $true
-              $sourceRoot = Join-Path $env:GITHUB_WORKSPACE 'source'
-              $outputDirectory = Join-Path $env:GITHUB_WORKSPACE 'packager/release-output'
-              New-Item -ItemType Directory $outputDirectory -Force | Out-Null
-              .\scripts\publish-local-release.ps1 -Target '${{ matrix.target }}' -ReleaseTag $env:RELEASE_TAG_INPUT -ReleaseRepo jsdfhasuh/emo_master -SourceRoot $sourceRoot -SourceRef $env:EXPECTED_PRODUCT_SHA -PreviousSourceRef $env:EXPECTED_PRODUCT_SHA -OutputDirectory $outputDirectory -BuildOnly
-            } *> $log
-          } catch {
-            $_ | Out-String | Add-Content -LiteralPath $log
-            throw 'Package phase failed; use V2 encrypted diagnostics'
-          }
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $sourceRoot = Join-Path $env:GITHUB_WORKSPACE 'source'
+          $outputDirectory = Join-Path $env:GITHUB_WORKSPACE 'packager/release-output'
+          New-Item -ItemType Directory $outputDirectory -Force | Out-Null
+          .\scripts\publish-local-release.ps1 -Target '${{ matrix.target }}' -ReleaseTag $env:RELEASE_TAG_INPUT -ReleaseRepo jsdfhasuh/emo_master -SourceRoot $sourceRoot -SourceRef $env:EXPECTED_PRODUCT_SHA -PreviousSourceRef $env:EXPECTED_PRODUCT_SHA -OutputDirectory $outputDirectory -BuildOnly
 
       - name: Verify Runtime archive and native cycles
         if: matrix.target == 'emo-master-runtime'
@@ -375,20 +295,10 @@ jobs:
           PACKAGER_SHA: ${{ steps.identity.outputs.packager_sha }}
           RELEASE_TAG_INPUT: ${{ steps.identity.outputs.release_tag }}
         run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'package-private-logs'
-          New-Item -ItemType Directory $dir -Force | Out-Null
-          $log = Join-Path $dir 'phase-5.log'
-          try {
-            & {
-              $ErrorActionPreference = 'Stop'
-              $PSNativeCommandUseErrorActionPreference = $true
-              ./source/scripts/verify_runtime_artifacts.ps1 -ArtifactDirectory ./packager/release-output `
-                -ReleaseTag $env:RELEASE_TAG_INPUT -SourceCommit $env:SOURCE_SHA -PackagerCommit $env:PACKAGER_SHA
-            } *> $log
-          } catch {
-            $_ | Out-String | Add-Content -LiteralPath $log
-            throw 'Package phase failed; use V2 encrypted diagnostics'
-          }
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          ./source/scripts/verify_runtime_artifacts.ps1 -ArtifactDirectory ./packager/release-output `
+            -ReleaseTag $env:RELEASE_TAG_INPUT -SourceCommit $env:SOURCE_SHA -PackagerCommit $env:PACKAGER_SHA
 
       - name: Verify Designer icons
         if: matrix.target == 'emo-master'
@@ -396,19 +306,9 @@ jobs:
         env:
           RELEASE_TAG_INPUT: ${{ steps.identity.outputs.release_tag }}
         run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'package-private-logs'
-          New-Item -ItemType Directory $dir -Force | Out-Null
-          $log = Join-Path $dir 'phase-6.log'
-          try {
-            & {
-              $ErrorActionPreference = 'Stop'
-              $PSNativeCommandUseErrorActionPreference = $true
-              ./source/scripts/verify_windows_package.ps1 -Archive "packager/release-output/emo-master-windows-$($env:RELEASE_TAG_INPUT).zip"
-            } *> $log
-          } catch {
-            $_ | Out-String | Add-Content -LiteralPath $log
-            throw 'Package phase failed; use V2 encrypted diagnostics'
-          }
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          ./source/scripts/verify_windows_package.ps1 -Archive "packager/release-output/emo-master-windows-$($env:RELEASE_TAG_INPUT).zip"
 
       - name: Validate original frozen startup and workflow contracts
         if: matrix.target == 'emo-master'
@@ -418,31 +318,21 @@ jobs:
           EXPECTED_SOURCE_SHA: ${{ inputs.product_sha }}
           RELEASE_TAG_INPUT: ${{ steps.identity.outputs.release_tag }}
         run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'package-private-logs'
-          New-Item -ItemType Directory $dir -Force | Out-Null
-          $log = Join-Path $dir 'phase-8.log'
-          try {
-            & {
-              $ErrorActionPreference = 'Stop'
-              $PSNativeCommandUseErrorActionPreference = $true
-              python -m pip install -r requirements-dev.txt psutil pywinauto Pillow
-              python -c "from PIL import ImageGrab; import psutil, pywinauto"
-              python -m pytest tests/test_release_workflow_contract.py tests/test_frozen_runtime_validation.py -q
-              $env:PYTHONPATH = (Resolve-Path src).Path
-              $verifyAssets = Join-Path $env:RUNNER_TEMP 'fixed-frozen-validation-assets'
-              New-Item -ItemType Directory -Path $verifyAssets -ErrorAction Stop | Out-Null
-              foreach ($name in @("emo-master-windows-$($env:RELEASE_TAG_INPUT).zip","emo-master-setup-$($env:RELEASE_TAG_INPUT).exe",'manifest.json')) {
-                $item = Get-Item -LiteralPath (Join-Path '../packager/release-output' $name) -ErrorAction Stop
-                if ($item.PSIsContainer -or $item.LinkType -or $item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or $item.Length -le 0) { throw 'Invalid frozen validation member' }
-                Copy-Item -LiteralPath $item.FullName -Destination (Join-Path $verifyAssets $name) -ErrorAction Stop
-              }
-              python scripts/verify_frozen_runtime.py --artifact-directory $verifyAssets --output evidence/frozen-validation.json --expected-source-sha $env:EXPECTED_SOURCE_SHA
-              Copy-Item -LiteralPath evidence/frozen-validation.json -Destination ../packager/release-output/frozen-validation.json -ErrorAction Stop
-            } *> $log
-          } catch {
-            $_ | Out-String | Add-Content -LiteralPath $log
-            throw 'Frozen validation failed; see encrypted diagnostics'
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install -r requirements-dev.txt psutil pywinauto Pillow
+          python -c "from PIL import ImageGrab; import psutil, pywinauto"
+          python -m pytest tests/test_release_workflow_contract.py tests/test_frozen_runtime_validation.py -q
+          $env:PYTHONPATH = (Resolve-Path src).Path
+          $verifyAssets = Join-Path $env:RUNNER_TEMP 'fixed-frozen-validation-assets'
+          New-Item -ItemType Directory -Path $verifyAssets -ErrorAction Stop | Out-Null
+          foreach ($name in @("emo-master-windows-$($env:RELEASE_TAG_INPUT).zip","emo-master-setup-$($env:RELEASE_TAG_INPUT).exe",'manifest.json')) {
+            $item = Get-Item -LiteralPath (Join-Path '../packager/release-output' $name) -ErrorAction Stop
+            if ($item.PSIsContainer -or $item.LinkType -or $item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or $item.Length -le 0) { throw 'Invalid frozen validation member' }
+            Copy-Item -LiteralPath $item.FullName -Destination (Join-Path $verifyAssets $name) -ErrorAction Stop
           }
+          python scripts/verify_frozen_runtime.py --artifact-directory $verifyAssets --output evidence/frozen-validation.json --expected-source-sha $env:EXPECTED_SOURCE_SHA
+          Copy-Item -LiteralPath evidence/frozen-validation.json -Destination ../packager/release-output/frozen-validation.json -ErrorAction Stop
 
       - name: Seal exact target files with reviewed age
         shell: pwsh
@@ -451,131 +341,32 @@ jobs:
           TARGET: ${{ matrix.target }}
           RELEASE_TAG_INPUT: ${{ steps.identity.outputs.release_tag }}
         run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'package-private-logs'
-          New-Item -ItemType Directory $dir -Force | Out-Null
-          $log = Join-Path $dir 'phase-7.log'
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tool = Join-Path $env:RUNNER_TEMP 'emo-age'
+          $root = 'packager/release-output'
+          $names = @("$env:TARGET-windows-$($env:RELEASE_TAG_INPUT).zip","$env:TARGET-setup-$($env:RELEASE_TAG_INPUT).exe",'manifest.json')
+          if ($env:TARGET -eq 'emo-master-runtime') { $names += @('runtime-build.json','archive-check/validation.json','archive-check/archive.json','archive-check/native.json') }
+          if ($env:TARGET -eq 'emo-master') { $names += 'frozen-validation.json' }
+          foreach ($name in $names) {
+            $file = Get-Item -LiteralPath (Join-Path $root $name) -ErrorAction Stop
+            if ($file.PSIsContainer -or $file.LinkType -or $file.Length -le 0) { throw 'Package member is not a regular nonempty file' }
+          }
+          $tar = Join-Path $env:RUNNER_TEMP 'emo-package.tar'
+          $ciphertext = Join-Path $env:RUNNER_TEMP 'emo-package.tar.age'
           try {
-            & {
-              $ErrorActionPreference = 'Stop'
-              $PSNativeCommandUseErrorActionPreference = $true
-              $tool = Join-Path $env:RUNNER_TEMP 'emo-age'
-              $root = 'packager/release-output'
-              $names = @("$env:TARGET-windows-$($env:RELEASE_TAG_INPUT).zip","$env:TARGET-setup-$($env:RELEASE_TAG_INPUT).exe",'manifest.json')
-              if ($env:TARGET -eq 'emo-master-runtime') { $names += @('runtime-build.json','archive-check/validation.json','archive-check/archive.json','archive-check/native.json') }
-              if ($env:TARGET -eq 'emo-master') { $names += 'frozen-validation.json' }
-              foreach ($name in $names) {
-                $file = Get-Item -LiteralPath (Join-Path $root $name) -ErrorAction Stop
-                if ($file.PSIsContainer -or $file.LinkType -or $file.Length -le 0) { throw 'Package member is not a regular nonempty file' }
-              }
-              $tar = Join-Path $env:RUNNER_TEMP 'emo-package.tar'
-              $ciphertext = Join-Path $env:RUNNER_TEMP 'emo-package.tar.age'
-              try {
-                tar.exe -cf $tar -C $root @names
-                if ($LASTEXITCODE -ne 0) { throw 'Package tar failed' }
-                & (Join-Path $tool 'age/age.exe') -r $env:AGE_RECIPIENT -o $ciphertext $tar
-                if ($LASTEXITCODE -ne 0) { throw 'Package encryption failed' }
-              } finally {
-                if (Test-Path $tar) { Remove-Item -LiteralPath $tar -Force }
-              }
-            } *> $log
-          } catch {
-            $_ | Out-String | Add-Content -LiteralPath $log
-            throw 'Package phase failed; use V2 encrypted diagnostics'
+            tar.exe -cf $tar -C $root @names
+            if ($LASTEXITCODE -ne 0) { throw 'Package tar failed' }
+            & (Join-Path $tool 'age/age.exe') -r $env:AGE_RECIPIENT -o $ciphertext $tar
+            if ($LASTEXITCODE -ne 0) { throw 'Package encryption failed' }
+          } finally {
+            if (Test-Path $tar) { Remove-Item -LiteralPath $tar -Force }
           }
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - name: Upload private package ciphertext
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: windows-v2-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/emo-package.tar.age
           if-no-files-found: error
           retention-days: 7
-      - name: Seal diagnostics after success or failure
-        if: ${{ always() && steps.v2_gate.outcome == 'success' && steps.age_ready.outcome == 'success' }}
-        id: seal_diagnostics
-        shell: pwsh
-        env:
-          AGE_RECIPIENT: ${{ inputs.recipient }}
-        run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'package-private-logs'
-          New-Item -ItemType Directory $dir -Force | Out-Null
-          $stage = Join-Path $env:RUNNER_TEMP 'package-bounded-logs'
-          New-Item -ItemType Directory -Path $stage | Out-Null
-          $names = @('capture-status.txt')
-          Set-Content -LiteralPath (Join-Path $stage $names[0]) -Value 'V2 pilot; inspect the GitHub job conclusion independently.'
-          foreach ($i in 1..8) {
-            $name = "phase-$i.log"
-            $path = Join-Path $dir $name
-            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
-            $src = Get-Item -LiteralPath $path
-            if ($src.LinkType -or $src.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { throw 'Invalid diagnostic log' }
-            if ($src.Length -eq 0) { continue }
-            $reader = [IO.File]::OpenRead($src.FullName)
-            try {
-              $max = 256KB
-              $reader.Position = [Math]::Max(0, $reader.Length - $max)
-              $writer = [IO.File]::Open((Join-Path $stage $name), [IO.FileMode]::CreateNew)
-              try {
-                $buffer = New-Object byte[] $max
-                $read = $reader.Read($buffer, 0, $max)
-                $writer.Write($buffer, 0, $read)
-              } finally { $writer.Dispose() }
-            } finally { $reader.Dispose() }
-            $names += $name
-          }
-          # Fixed evidence files only. Never include the extracted product or reparse points.
-          $base = Join-Path $env:GITHUB_WORKSPACE 'source/evidence'
-          foreach ($relative in @('frozen-validation.json','frozen-validation/designer-settings.png','frozen-validation/designer-startup.png','frozen-validation/designer-busy-directory.png','frozen-validation/designer-second-startup.png','frozen-validation/operator-view.png','frozen-validation/runtime-overlay.png','frozen-validation/icon-self-test.json')) {
-            $path = Join-Path $base $relative
-            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
-            $item = Get-Item -LiteralPath $path -Force
-            for ($entry = $item; $entry.FullName -ne $env:GITHUB_WORKSPACE; ) {
-              if ($entry.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { throw 'Invalid evidence file' }
-              $entry = Get-Item -LiteralPath (Split-Path -Parent $entry.FullName)
-            }
-            if ($item.Length -gt 32MB) { throw 'Frozen evidence exceeds file limit' }
-            $name = 'frozen-' + $item.Name
-            Copy-Item -LiteralPath $path -Destination (Join-Path $stage $name)
-            $names += $name
-          }
-          $tar = Join-Path $env:RUNNER_TEMP 'emo-diagnostics.tar'
-          $out = Join-Path $env:RUNNER_TEMP 'emo-diagnostics.tar.age'
-          $age = Join-Path $env:RUNNER_TEMP 'emo-age/age/age.exe'
-          try {
-            tar.exe -cf $tar -C $stage @names *> $null
-            if ($LASTEXITCODE -ne 0) { throw 'Diagnostics archive failed' }
-            & $age -r $env:AGE_RECIPIENT -o $out $tar *> $null
-            if ($LASTEXITCODE -ne 0) { throw 'Diagnostics encryption failed' }
-          } finally {
-            if (Test-Path -LiteralPath $tar) { Remove-Item -LiteralPath $tar -Force }
-          }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: ${{ always() && steps.seal_diagnostics.outcome == 'success' }}
-        with:
-          name: windows-v2-diagnostics-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/emo-diagnostics.tar.age
-          if-no-files-found: error
-          retention-days: 7
-      - name: Remove controlled plaintext checkout after diagnostics
-        if: always() && inputs.controlled_delivery != ''
-        shell: python -I {0}
-        run: |
-          import os, stat, sys, tempfile
-          from pathlib import Path
-          workspace = Path(os.environ['GITHUB_WORKSPACE']).absolute()
-          try:
-              # The receiver may have finished just before the install step failed.
-              for leaf in ('product', 'source'):
-                  path = workspace / leaf
-                  if not os.path.lexists(path):
-                      continue
-                  sys.path.insert(0, str(workspace / 'controller' / 'ci-source' / 'bundle'))
-                  from git_snapshot import cleanup_source_stage
-                  if path.is_symlink() or (getattr(os.lstat(path), 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT) or not path.is_dir():
-                      raise ValueError('unexpected source directory')
-                  stage = Path(tempfile.mkdtemp(prefix='.buildonly-clean-', dir=workspace))
-                  path.rename(stage / 'checkout')
-                  cleanup_source_stage(stage)
-              if any(os.path.lexists(workspace / leaf) for leaf in ('product', 'source')):
-                  raise ValueError('checkout remains')
-          except Exception:
-              sys.exit('controlled_source_cleanup=failed')

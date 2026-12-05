@@ -14,8 +14,11 @@ class RoutedPackagerContract(unittest.TestCase):
         self.assertEqual(modes["designer_only"]["default"],"false")
         self.assertEqual(modes["runtime_only"]["default"],"false")
         self.assertEqual(WIN["needs"],"validate_selection")
-        self.assertIn("inputs.designer_only && inputs.runtime_only",RAW)
-        self.assertIn('["emo-master","emo-master-runtime"]',WIN["strategy"]["matrix"]["target"])
+        gate = WF["jobs"]["validate_selection"]["steps"][0]
+        self.assertEqual(gate["env"], {"DESIGNER":"${{ inputs.designer_only }}", "RUNTIME":"${{ inputs.runtime_only }}"})
+        self.assertEqual(gate["run"], 'test "$DESIGNER" != "$RUNTIME"')
+        self.assertEqual(WIN["strategy"]["matrix"]["target"],
+                         "${{ fromJSON(inputs.designer_only && '[\"emo-master\"]' || '[\"emo-master-runtime\"]') }}")
 
     def test_exact_candidate_caller_paths_and_actor(self):
         cond=WIN["if"]
@@ -25,7 +28,10 @@ class RoutedPackagerContract(unittest.TestCase):
         for path in ("dispatch-runtime-windows-candidate.yml",
                      "dispatch-windows-package-candidate.yml"):
             self.assertIn(path,cond)
-        self.assertIn("github.workflow_sha == vars.EMO_CI_CANDIDATE_WORKER_SHA",cond)
+        for tag, pin in (("ci-worker-native-runtime-buildonly-ssh-v1", "EMO_CI_NATIVE_RUNTIME_BUILDONLY_WORKER_SHA"),
+                         ("ci-worker-native-designer-validation-ssh-v1", "EMO_CI_NATIVE_DESIGNER_VALIDATION_WORKER_SHA")):
+            self.assertIn("github.ref == 'refs/tags/" + tag + "' && github.sha == vars." + pin, cond)
+        self.assertIn("github.workflow_sha == github.sha",cond)
         self.assertIn("github.actor_id == vars.EMO_CI_CANDIDATE_BROKER_ACTOR_ID",cond)
         self.assertIn("github.run_attempt == '1'",cond)
 
@@ -42,7 +48,10 @@ class RoutedPackagerContract(unittest.TestCase):
             self.assertIn("$env:RELEASE_TAG_INPUT",steps[name]["run"])
 
     def test_builder_recipients_and_no_release_permission(self):
-        self.assertIn("ref: e0204fe6fe83b0f31818d88e4f296c70e230d172",RAW)
+        self.assertIn("ref: 91766f6d18ca9a333f64cf1c6030202457ec4a8a",RAW)
         self.assertIn("-BuildOnly",RAW)
         self.assertNotRegex(RAW,r"secrets:|contents: write|gh release")
+        uploads = [s for s in WIN["steps"] if s.get("uses","").startswith("actions/upload-artifact@")]
+        self.assertEqual([u["with"]["path"] for u in uploads], ["${{ runner.temp }}/emo-package.tar.age"])
+        self.assertEqual(uploads[0]["with"]["if-no-files-found"], "error")
         self.assertIn('retention-days:',RAW)
