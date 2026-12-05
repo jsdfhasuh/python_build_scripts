@@ -45,11 +45,15 @@ jobs:
       github.repository_id == '1468905732' &&
       github.event_name == 'workflow_dispatch' &&
       ((inputs.runtime_only && !inputs.designer_only &&
-        github.workflow_ref == 'jsdfhasuh/emo_master_ci/.github/workflows/dispatch-runtime-windows-candidate.yml@refs/tags/ci-worker-native-runtime-buildonly-ssh-v2' &&
-        github.ref == 'refs/tags/ci-worker-native-runtime-buildonly-ssh-v2' && github.sha == vars.EMO_CI_NATIVE_RUNTIME_BUILDONLY_WORKER_SHA) ||
+        ((github.workflow_ref == 'jsdfhasuh/emo_master_ci/.github/workflows/dispatch-runtime-windows-candidate.yml@refs/tags/ci-worker-native-runtime-buildonly-ssh-v2' &&
+          github.ref == 'refs/tags/ci-worker-native-runtime-buildonly-ssh-v2' && github.sha == vars.EMO_CI_NATIVE_RUNTIME_BUILDONLY_WORKER_SHA) ||
+         (github.workflow_ref == 'jsdfhasuh/emo_master_ci/.github/workflows/dispatch-runtime-windows-candidate.yml@refs/tags/ci-worker-public-control-v1' &&
+          github.ref == 'refs/tags/ci-worker-public-control-v1' && github.sha == vars.EMO_CI_PUBLIC_CONTROL_WORKER_SHA))) ||
        (inputs.designer_only && !inputs.runtime_only &&
-        github.workflow_ref == 'jsdfhasuh/emo_master_ci/.github/workflows/dispatch-windows-package-candidate.yml@refs/tags/ci-worker-native-designer-validation-ssh-v2' &&
-        github.ref == 'refs/tags/ci-worker-native-designer-validation-ssh-v2' && github.sha == vars.EMO_CI_NATIVE_DESIGNER_VALIDATION_WORKER_SHA)) &&
+        ((github.workflow_ref == 'jsdfhasuh/emo_master_ci/.github/workflows/dispatch-windows-package-candidate.yml@refs/tags/ci-worker-native-designer-validation-ssh-v2' &&
+          github.ref == 'refs/tags/ci-worker-native-designer-validation-ssh-v2' && github.sha == vars.EMO_CI_NATIVE_DESIGNER_VALIDATION_WORKER_SHA) ||
+         (github.workflow_ref == 'jsdfhasuh/emo_master_ci/.github/workflows/dispatch-windows-package-candidate.yml@refs/tags/ci-worker-public-control-v1' &&
+          github.ref == 'refs/tags/ci-worker-public-control-v1' && github.sha == vars.EMO_CI_PUBLIC_CONTROL_WORKER_SHA)))) &&
       github.workflow_sha == github.sha &&
       github.actor_id == vars.EMO_CI_CANDIDATE_BROKER_ACTOR_ID &&
       github.run_attempt == '1'
