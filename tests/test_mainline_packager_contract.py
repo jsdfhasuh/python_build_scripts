@@ -28,8 +28,8 @@ class RoutedPackagerContract(unittest.TestCase):
         for path in ("dispatch-runtime-windows-candidate.yml",
                      "dispatch-windows-package-candidate.yml"):
             self.assertIn(path,cond)
-        for tag, pin in (("ci-worker-native-runtime-buildonly-ssh-v1", "EMO_CI_NATIVE_RUNTIME_BUILDONLY_WORKER_SHA"),
-                         ("ci-worker-native-designer-validation-ssh-v1", "EMO_CI_NATIVE_DESIGNER_VALIDATION_WORKER_SHA")):
+        for tag, pin in (("ci-worker-native-runtime-buildonly-ssh-v2", "EMO_CI_NATIVE_RUNTIME_BUILDONLY_WORKER_SHA"),
+                         ("ci-worker-native-designer-validation-ssh-v2", "EMO_CI_NATIVE_DESIGNER_VALIDATION_WORKER_SHA")):
             self.assertIn("github.ref == 'refs/tags/" + tag + "' && github.sha == vars." + pin, cond)
         self.assertIn("github.workflow_sha == github.sha",cond)
         self.assertIn("github.actor_id == vars.EMO_CI_CANDIDATE_BROKER_ACTOR_ID",cond)
@@ -50,7 +50,12 @@ class RoutedPackagerContract(unittest.TestCase):
     def test_builder_recipients_and_no_release_permission(self):
         self.assertIn("ref: 91766f6d18ca9a333f64cf1c6030202457ec4a8a",RAW)
         self.assertIn("-BuildOnly",RAW)
-        self.assertNotRegex(RAW,r"secrets:|contents: write|gh release")
+        self.assertNotRegex(RAW,r"secrets: inherit|contents: write|gh release")
+        self.assertEqual(WF["on"]["workflow_call"]["secrets"], {"EMO_PRODUCT_SOURCE_DEPLOY_KEY": {"required": "true"}})
+        self.assertEqual(WIN["environment"], "emo-product-source-readonly")
+        names=[s.get("name") for s in WIN["steps"]]
+        self.assertLess(names.index("Require protected read-only SSH checkout credential"),
+                        names.index("Check out exact product commit with read-only SSH"))
         uploads = [s for s in WIN["steps"] if s.get("uses","").startswith("actions/upload-artifact@")]
         self.assertEqual([u["with"]["path"] for u in uploads], ["${{ runner.temp }}/emo-package.tar.age"])
         self.assertEqual(uploads[0]["with"]["if-no-files-found"], "error")

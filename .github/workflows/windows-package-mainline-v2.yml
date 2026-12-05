@@ -1,6 +1,9 @@
 name: Windows BuildOnly (native checkout, encrypted private packages)
 on:
   workflow_call:
+    secrets:
+      EMO_PRODUCT_SOURCE_DEPLOY_KEY:
+        required: true
     inputs:
       product_sha:
         description: Immutable product commit from the trusted public caller
@@ -42,11 +45,11 @@ jobs:
       github.repository_id == '1468905732' &&
       github.event_name == 'workflow_dispatch' &&
       ((inputs.runtime_only && !inputs.designer_only &&
-        github.workflow_ref == 'jsdfhasuh/emo_master_ci/.github/workflows/dispatch-runtime-windows-candidate.yml@refs/tags/ci-worker-native-runtime-buildonly-ssh-v1' &&
-        github.ref == 'refs/tags/ci-worker-native-runtime-buildonly-ssh-v1' && github.sha == vars.EMO_CI_NATIVE_RUNTIME_BUILDONLY_WORKER_SHA) ||
+        github.workflow_ref == 'jsdfhasuh/emo_master_ci/.github/workflows/dispatch-runtime-windows-candidate.yml@refs/tags/ci-worker-native-runtime-buildonly-ssh-v2' &&
+        github.ref == 'refs/tags/ci-worker-native-runtime-buildonly-ssh-v2' && github.sha == vars.EMO_CI_NATIVE_RUNTIME_BUILDONLY_WORKER_SHA) ||
        (inputs.designer_only && !inputs.runtime_only &&
-        github.workflow_ref == 'jsdfhasuh/emo_master_ci/.github/workflows/dispatch-windows-package-candidate.yml@refs/tags/ci-worker-native-designer-validation-ssh-v1' &&
-        github.ref == 'refs/tags/ci-worker-native-designer-validation-ssh-v1' && github.sha == vars.EMO_CI_NATIVE_DESIGNER_VALIDATION_WORKER_SHA)) &&
+        github.workflow_ref == 'jsdfhasuh/emo_master_ci/.github/workflows/dispatch-windows-package-candidate.yml@refs/tags/ci-worker-native-designer-validation-ssh-v2' &&
+        github.ref == 'refs/tags/ci-worker-native-designer-validation-ssh-v2' && github.sha == vars.EMO_CI_NATIVE_DESIGNER_VALIDATION_WORKER_SHA)) &&
       github.workflow_sha == github.sha &&
       github.actor_id == vars.EMO_CI_CANDIDATE_BROKER_ACTOR_ID &&
       github.run_attempt == '1'
@@ -154,6 +157,13 @@ jobs:
           Add-Content -Path $env:GITHUB_OUTPUT -Value "ci_extra_packages=$($ciExtraPackages -join ' ')"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "installer_enabled=$($installerEnabled.ToString().ToLowerInvariant())"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "inno_version=$innoVersion"
+
+      - name: Require protected read-only SSH checkout credential
+        shell: pwsh
+        env:
+          SOURCE_KEY_PRESENT: ${{ secrets.EMO_PRODUCT_SOURCE_DEPLOY_KEY != '' }}
+        run: |
+          if ($env:SOURCE_KEY_PRESENT -ne 'true') { throw 'Protected read-only SSH checkout credential is unavailable' }
 
       - name: Check out exact product commit with read-only SSH
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
