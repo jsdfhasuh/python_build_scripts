@@ -29,6 +29,7 @@ from build_records import gitState
 from build_records import objectHash
 from build_records import rejectLinks
 from build_records import scanFiles
+from scripts.build_vision_train_core_bootloader import buildNativeExecutable
 from scripts import verify_vision_train_modules as loader
 from vision_train_modular_archive import compressPackage
 from vision_train_modular_crt import loadRuntimeProfile
@@ -57,6 +58,8 @@ from vision_train_module_inventory import verifyRecordHash
 ROOT = Path(__file__).resolve().parent
 PROFILE = ROOT / 'ci/visionworkshop-modular.json'
 OMIT_SOURCE_PARTS = {'.git', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache'}
+CORE_HANDOFF_SOURCE = 'scripts/native/core-update-handoff.c'
+CORE_HANDOFF_BINARY = 'native/core-upgrade-handoff.exe'
 
 
 def canonicalBytes(value: dict) -> bytes:
@@ -409,6 +412,27 @@ def copyResources(source: Path, modules: Path, profile: dict) -> dict:
 
 def fileRecords(root: Path) -> list[dict]:
   return [{'path': name, **record} for name, record in scanFiles(root).items()]
+
+
+def buildCoreUpgradeHandoff(source: Path, core: Path, output: Path, reports: Path) -> None:
+  rejectLinks(source)
+  sourceSha = fileHash(source)
+  destination = core / CORE_HANDOFF_BINARY
+  intermediate = output / 'compiler-core-upgrade-handoff'
+  intermediate.mkdir()
+  executable, log = buildNativeExecutable(intermediate, source, destination.name,
+                                          'core-upgrade-handoff', ('bcrypt.lib', 'shell32.lib', 'user32.lib'),
+                                          compileOptions=('/utf-8',))
+  if fileHash(source) != sourceSha:
+    raise BuildConfigError('The Core handoff source changed during compilation')
+  executableSha = fileHash(executable)
+  copyFile(executable, destination)
+  if fileHash(destination) != executableSha:
+    raise BuildConfigError('The compiled Core handoff changed during collection')
+  loader.writeReport(reports / 'core-upgrade-handoff-build.json', {
+    'source': CORE_HANDOFF_SOURCE, 'source_sha256': sourceSha,
+    'runtime_file': CORE_HANDOFF_BINARY, 'runtime_file_sha256': executableSha,
+    'runtime_file_bytes': destination.stat().st_size, 'compile_log_sha256': fileHash(log)})
 
 
 def nativeDirectories(records: list[dict], *, modulePayload: bool = False) -> list[str]:
@@ -814,6 +838,9 @@ def buildCandidate(args) -> dict:
     lock['distributions']['ultralytics'] = sourcePackage
     writeCanonical(core / contract.LOCK_FILE, lock, encoder=contract.canonical_json,
                     maximumBytes=contract.MAX_METADATA)
+    handoffSource = source / CORE_HANDOFF_SOURCE
+    if args.core_upgrade_launcher and handoffSource.is_file():
+      buildCoreUpgradeHandoff(handoffSource, core, output, reports)
     records = fileRecords(core)
     build = {'app_sha': sourceState['commit'], 'packager_sha': packagerState['commit'],
              'build_id': args.build_id}
