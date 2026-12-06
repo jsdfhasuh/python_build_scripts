@@ -70,6 +70,15 @@ def zip_tree(source: Path, destination: Path, prefix: str) -> None:
                 archive.write(path, (Path(prefix) / path.relative_to(source)).as_posix())
 
 
+def package_downloader(destination: Path) -> None:
+    """Package the small standalone client, independent of Core and model ZIPs."""
+    source = Path(__file__).resolve().parent / "visionworkshop-downloader"
+    with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_STORED) as archive:
+        for name in ("download.cmd", "download.ps1", "README.md", "VERSION"):
+            info = zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
+            archive.writestr(info, (source / name).read_bytes())
+
+
 def prepare(args: argparse.Namespace) -> dict:
     request = read_json(args.request)
     required = {
@@ -390,7 +399,7 @@ def prepare(args: argparse.Namespace) -> dict:
 
 ## 初次安装
 
-1. 下载 Core ZIP、module-index.json 和需要的模块 ZIP。完整功能验收请下载全部 11 个模块。
+1. 推荐下载 VisionWorkshop-Downloader.zip，解压并双击 download.cmd，一键准备 Core 和全部模块；也可手动下载 Core ZIP、module-index.json 和需要的模块 ZIP。
 2. 将 Core ZIP 解压到一个全新的独立目录；不要覆盖协议 3 的旧安装目录。
 3. 按 module-index.json 与 SHA256SUMS.txt 校验文件。
 4. 启动 VisionWorkshop.exe，进入“系统 → 离线模块… → 从本地导入模块包”，选择需要的模块 ZIP；不要把 Core ZIP 或 module-index.json 选入模块导入窗口。
@@ -399,6 +408,8 @@ def prepare(args: argparse.Namespace) -> dict:
 完整步骤、PowerShell 校验命令和回退方法见 INSTALL.md。
 """
     (output / "RELEASE_NOTES.md").write_text(notes, encoding="utf-8")
+
+    package_downloader(output / "VisionWorkshop-Downloader.zip")
 
     asset_records = []
     for path in sorted(output.iterdir()):

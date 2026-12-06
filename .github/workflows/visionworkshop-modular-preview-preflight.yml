@@ -182,7 +182,7 @@ jobs:
           mkdir -p preflight-evidence
           cp ci/visionworkshop-modular-preview-preflight.json preflight-evidence/verified-request.json
           cp "$RUNNER_TEMP/preflight-result.json" "$RUNNER_TEMP/candidate-artifacts.json" "$RUNNER_TEMP/candidate-run.json" preflight-evidence/
-          cp "$RUNNER_TEMP/visionworkshop-release-assets/"{SHA256SUMS.txt,module-index.json,visionworkshop-modular-release-identity.json,INSTALL.md,RELEASE_NOTES.md} preflight-evidence/
+          cp "$RUNNER_TEMP/visionworkshop-release-assets/"{SHA256SUMS.txt,module-index.json,visionworkshop-modular-release-identity.json,INSTALL.md,RELEASE_NOTES.md,VisionWorkshop-Downloader.zip} preflight-evidence/
           printf '%s\n' 'Asset preparation only: merged-source and publication gates have NOT_RUN; no Release created.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload preflight evidence only

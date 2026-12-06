@@ -96,7 +96,9 @@ jobs:
           PY
           for path in .github/workflows/visionworkshop-modular-candidate.yml \
             scripts/verify_visionworkshop_native_preview_upgrade.py scripts/prepare_visionworkshop_modular_release.py \
-            vision_train_modular_index.py vision_train_modular_release_origin.py vision_train_modular_reuse.py; do
+            vision_train_modular_index.py vision_train_modular_release_origin.py vision_train_modular_reuse.py \
+            scripts/visionworkshop-downloader/download.cmd scripts/visionworkshop-downloader/download.ps1 \
+            scripts/visionworkshop-downloader/README.md scripts/visionworkshop-downloader/VERSION; do
             remote_blob=$(gh api "repos/$GITHUB_REPOSITORY/contents/$path?ref=$CANDIDATE_BUILDER_SHA" --jq .sha)
             test "$remote_blob" = "$(git hash-object "$path")"
           done
@@ -203,6 +205,7 @@ jobs:
             --install-guide app/docs/offline-modules.md \
             --output "$RUNNER_TEMP/visionworkshop-release-assets"
           cmp "$RUNNER_TEMP/verified-preflight/module-index.json" "$RUNNER_TEMP/visionworkshop-release-assets/module-index.json"
+          cmp "$RUNNER_TEMP/verified-preflight/VisionWorkshop-Downloader.zip" "$RUNNER_TEMP/visionworkshop-release-assets/VisionWorkshop-Downloader.zip"
           (cd "$RUNNER_TEMP/visionworkshop-release-assets" && sha256sum --check SHA256SUMS.txt)
           find "$RUNNER_TEMP/visionworkshop-release-assets" -maxdepth 1 -type f -printf '%f\n' | sort \
             > "$RUNNER_TEMP/expected-release-assets.txt"

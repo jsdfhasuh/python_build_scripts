@@ -188,6 +188,11 @@ class ModularPreviewReleaseTests(unittest.TestCase):
     self.assertTrue((self.output / 'SHA256SUMS.txt').is_file())
     self.assertTrue((self.output / 'product-evidence.zip').is_file())
     self.assertTrue((self.output / 'build-evidence.zip').is_file())
+    downloader = self.output / 'VisionWorkshop-Downloader.zip'
+    with zipfile.ZipFile(downloader) as archive:
+      self.assertEqual(set(archive.namelist()), {'download.cmd', 'download.ps1', 'README.md', 'VERSION'})
+      self.assertEqual(archive.read('download.ps1'), (ROOT / 'scripts/visionworkshop-downloader/download.ps1').read_bytes())
+    self.assertIn(self._digest(downloader) + '  ' + downloader.name, (self.output / 'SHA256SUMS.txt').read_text(encoding='utf-8'))
 
   def _stage_one_reused_module(self):
     candidate_index = self.artifacts / 'visionworkshop-module-index-12345-1/module-index.json'

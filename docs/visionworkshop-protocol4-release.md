@@ -72,3 +72,7 @@ replaced for this migration.
 - Core ZIP 180,573,745 B，SHA-256 `7c40346b4cb0085c3229047d34846232cf0f48eb594ff8891a54d784c6f433d9`。11 个独立模块 ZIP 从公开 v1.0.43 Preview 1 Release 467309862 复用，文件名、大小与摘要全部一致，共 2,610,790,310 B；候选 CI 未重复上传这些模块，完整离线发布仍包含 11 包。
 - Windows 冻结安装从 v1.0.43 实际升级，只取 Core，原 11 个模块保留，重启后两次检查都未请求模块。此处使用受控 GitHub 响应源，不是公网客户端实测。EdgeSAM 仅用变化的诊断包验证安装、启用和回滚，模型权重未更换。不兼容依赖拒绝复用由专项测试覆盖。
 - 当前版本的 NVIDIA GPU 实体模型推理、DINO 实际预测及原始数值验收、既有业务模型全量、Windows 物理断电、用户现场 GitHub 公网客户端自动更新均为 `NOT_RUN`。托管 CPU 测试和进程级恢复不能替代。Protocol 3 用户应使用独立目录试装，不覆盖原稳定版。
+
+## 独立离线包下载器
+
+Windows 用户可在 [下载器独立发布页](https://github.com/jsdfhasuh/python_build_scripts/releases/tag/visionworkshop-downloader-v1.0.0) 获取 VisionWorkshop-Downloader.zip。解压后双击 download.cmd，选择公开的模块化版本和保存根目录，自动准备索引内 Core + 全部模块 ZIP 及安装元数据。已有同名且真实大小、SHA-256 相同的本地包直接复用；不下载构建/产品证据。该工具不需要 Core、Python 或新增凭据，不会替代软件的在线更新器或安装事务。后续 Preview 发布预检与发布均从固定构建源码确定性打包下载器，作为额外发布资产纳入 SHA256SUMS.txt；索引的 Core/模块 asset_count 不变。历史 Preview 资产不改写。独立下载器由 VERSION 文件的显式版本变更触发轻量 Windows 测试和独立发布；不触发产品构建或 Stable 发布。旧下载器可继续读取新版协议 4 Release。

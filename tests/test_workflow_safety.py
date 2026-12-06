@@ -71,7 +71,8 @@ class WorkflowSafetyTests(unittest.TestCase):
         self.assertEqual(data['permissions'], {'contents': 'read'})
         for jobName, job in data['jobs'].items():
           if ((path.name == 'release-windows.yml' and jobName == 'build') or
-              (path.name == 'release-emo-master.yml' and jobName in ('package', 'release'))):
+              (path.name == 'release-emo-master.yml' and jobName in ('package', 'release')) or
+              (path.name == 'visionworkshop-downloader.yml' and jobName == 'publish-downloader')):
             self.assertEqual(job['permissions'], {'contents': 'write'})
           elif path.name == 'windows-package-mainline-v2.yml' and jobName == 'windows':
             self.assertEqual(job['permissions'], {'contents': 'read'})

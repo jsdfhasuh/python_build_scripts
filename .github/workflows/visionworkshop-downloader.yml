@@ -1,0 +1,69 @@
+name: Publish VisionWorkshop Downloader
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'scripts/visionworkshop-downloader/VERSION'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: visionworkshop-downloader-release
+  cancel-in-progress: false
+
+jobs:
+  publish-downloader:
+    if: github.ref == 'refs/heads/master'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Run local Windows downloader fixtures
+        shell: powershell
+        run: |
+          & scripts/visionworkshop-downloader/test-downloader.ps1
+      - name: Read real public modular Release metadata (no large ZIPs)
+        shell: powershell
+        run: |
+          & scripts/visionworkshop-downloader/download.ps1 -Tag v1.0.44-preview.1 -Destination "$env:RUNNER_TEMP\vw-download-smoke" -Yes -PlanOnly
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Package independent downloader
+        shell: pwsh
+        run: |
+          python -c "from pathlib import Path; from scripts.prepare_visionworkshop_modular_release import package_downloader; package_downloader(Path('VisionWorkshop-Downloader.zip'))"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Publish versioned downloader (never modifies product Releases)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content scripts/visionworkshop-downloader/VERSION -Raw).Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid downloader version' }
+          $tag = "visionworkshop-downloader-v$version"
+          $file = 'VisionWorkshop-Downloader.zip'
+          $digest = 'sha256:' + (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          $size = (Get-Item -LiteralPath $file).Length
+          $json = gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,isDraft,assets,url 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag $file --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --latest=false --title "Vision Workshop Downloader v$version" --notes "Independent Windows downloader for published Protocol 4 offline packages. Extract and double-click download.cmd."
+            if ($LASTEXITCODE) { throw 'Downloader publication failed' }
+            $json = gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,isDraft,assets,url
+            if ($LASTEXITCODE) { throw 'Downloader release readback failed' }
+          }
+          $r = $json | ConvertFrom-Json
+          if ($r.tagName -ne $tag -or $r.isDraft -or @($r.assets).Count -ne 1 -or
+              $r.assets[0].name -ne $file -or $r.assets[0].digest -ne $digest -or $r.assets[0].size -ne $size) {
+            throw 'Published downloader identity differs; no overwrite allowed'
+          }
+          $r.url | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
