@@ -64,8 +64,9 @@ def selectOriginalAdmission(baseline: Path, binary: Path, receipt: dict) -> None
                  fresh_bootloader_sha256=rebuilt, **provenance)
 
 
-def buildLauncher(output: Path) -> dict:
-  source = Path(__file__).resolve().parent / 'native/core-upgrade-launcher.c'
+def buildNativeExecutable(output: Path, source: Path, executable: str, label: str,
+                          libraries: tuple[str, ...], *,
+                          compileOptions: tuple[str, ...] = ()) -> tuple[Path, Path]:
   vswhere = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
   setup = subprocess.check_output([
     str(vswhere), '-latest', '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
@@ -73,19 +74,26 @@ def buildLauncher(output: Path) -> dict:
   ], encoding='utf-8').strip()
   if not setup or not Path(setup).is_file():
     raise BuildConfigError('The x64 MSVC developer environment is unavailable')
-  script = output / 'build-upgrade-launcher.cmd'
+  options = ''.join(' ' + option for option in compileOptions)
+  script = output / f'build-{label}.cmd'
   script.write_text(
     '@echo off\n'
     f'call "{setup}"\n'
     'if errorlevel 1 exit /b %errorlevel%\n'
-    f'cl.exe /nologo /std:c17 /O2 /W4 /WX /MT /DUNICODE /D_UNICODE "{source}" '
-    '/Fe:VisionWorkshopLauncher.exe /link /SUBSYSTEM:WINDOWS /Brepro shell32.lib bcrypt.lib\n'
+    f'cl.exe /nologo /std:c17 /O2 /W4 /WX /MT /DUNICODE /D_UNICODE{options} "{source}" '
+    f'/Fe:{executable} /link /SUBSYSTEM:WINDOWS /Brepro {" ".join(libraries)}\n'
     'exit /b %errorlevel%\n', encoding='utf-8')
-  log = output / 'upgrade-launcher-build.log'
+  log = output / f'{label}-build.log'
   with log.open('xb') as stream:
     subprocess.run(['cmd.exe', '/d', '/c', script.name], cwd=output, stdout=stream,
                    stderr=subprocess.STDOUT, check=True, timeout=180)
-  launcher = output / 'VisionWorkshopLauncher.exe'
+  return output / executable, log
+
+
+def buildLauncher(output: Path) -> dict:
+  source = Path(__file__).resolve().parent / 'native/core-upgrade-launcher.c'
+  launcher, log = buildNativeExecutable(output, source, 'VisionWorkshopLauncher.exe',
+                                        'upgrade-launcher', ('shell32.lib', 'bcrypt.lib'))
   return {'upgrade_launcher': str(launcher), 'upgrade_launcher_sha256': fileHash(launcher),
           'upgrade_launcher_source_sha256': fileHash(source), 'upgrade_launcher_log_sha256': fileHash(log)}
 
