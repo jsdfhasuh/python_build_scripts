@@ -11,7 +11,7 @@ DINO worker 避免导入 Torch，并没有实现按功能独立分发、安装�
 用户此前确认的目标确实包含模块化离线发布，而不只是延迟加载：预先下载模块 ZIP，
 现场断网安装；所有本地模块共用同一 CPython 和一致依赖，不为每个功能复制 Python/Torch。
 已有 [应用设计](https://github.com/jsdfhasuh/emo-vision-train/blob/a2278252a5a1ff7d6426ac7cf72c6f5584642ad9/openspec/changes/unify-python-runtime-and-modular-distribution/design.md)
-及 [打包配套计划](https://github.com/jsdfhasuh/python_build_scripts/blob/docs/unify-python-runtime-modular-release/docs/plans/unify-python-runtime-and-modular-distribution.md)。
+及 [打包配套计划](../plans/unify-python-runtime-and-modular-distribution.md)。
 
 应用计划分支的清单仍未同步最近的 CP312 修复；不能仅凭未勾选任务认定没有实际进展。
 但实际产品仍没有正式模块安装器、模块文件注册表或独立模块更新路径，打包端也没有按功能
