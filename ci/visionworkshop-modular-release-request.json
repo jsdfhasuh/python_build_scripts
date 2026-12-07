@@ -1,0 +1,18 @@
+{
+  "candidate_run_id": 47733695951,
+  "candidate_run_attempt": 1,
+  "candidate_builder_sha": "e03d2416dcddf347f0c79f032af1aab7e81cf92b",
+  "app_sha": "4b63b8238a62aadee251a183b29a8553476c2988",
+  "core_version": "1.0.49",
+  "max_core_version": "1.1.0",
+  "build_id": "1.0.49+preview1",
+  "tag_name": "v1.0.49-preview.1",
+  "release_title": "VisionWorkshop v1.0.49 Preview 1 - Core 内置模块安装",
+  "expected_case_count": 26,
+  "release_repo": "jsdfhasuh/emo-vision-train-release",
+  "reuse_baseline": {
+    "release_tag": "v1.0.44-preview.1",
+    "release_id": 467755712,
+    "index_sha256": "488deec11afe9e8a86c870d49d7709b2160b208bf19d13fd4799b4d14a4fdfb5"
+  }
+}
