@@ -192,6 +192,14 @@ def verifyColdRepair(executable, archive, reports, environment, identity):
             'scope': 'Actual EXE cold repair in a disposable candidate installation'}
   evidence = reports / (name + '.json')
   writeReport(evidence, record)
+  cold, _ = cli(executable, ['status'], reports, name + '-cold-status', environment)
+  coldRow = next(item for item in cold['result']['modules'] if item['module_id'] == 'runtime.ort')
+  if coldRow['status'] == 'installed':
+    checked, _ = cli(executable, ['verify', 'runtime.ort'], reports, name + '-verify',
+                     environment, expected=False)
+    if (checked.get('code') != 'MODULE_INTEGRITY'
+        or checked['result'].get('integrity_check') != {'checked': 1, 'failed': 1}):
+      raise RuntimeError('Explicit integrity verification did not report the damaged ORT module')
   broken, _ = cli(executable, ['status'], reports, name + '-broken-status', environment)
   row = next(item for item in broken['result']['modules'] if item['module_id'] == 'runtime.ort')
   if row['status'] != 'broken' or activeIdentity(broken, identity['core_sha256']) != identity:
