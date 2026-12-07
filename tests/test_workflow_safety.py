@@ -127,6 +127,7 @@ class WorkflowSafetyTests(unittest.TestCase):
     self.assertRegex(request['reuse_baseline']['index_sha256'], r'^[0-9a-f]{64}$')
     native, = [step for step in getSteps(data) if 'verify_visionworkshop_native_preview_upgrade.py run' in step.get('run', '')]
     self.assertIn("env.BASELINE_RELEASE_TAG != ''", native['if'])
+    self.assertIn("env.ADMISSION_ONLY != 'true'", native['if'])
     self.assertNotIn('env', native)
     self.assertNotIn('continue-on-error', native)
     self.assertIn('--reuse modular-reuse --output modular-upgrade-acceptance', native['run'])
@@ -145,7 +146,9 @@ class WorkflowSafetyTests(unittest.TestCase):
     self.assertIn('source/app_version.py', version_check)
     self.assertIn('$appVersion -ne $env:CORE_VERSION', version_check)
     build, = [step['run'] for step in getSteps(data) if step.get('id') == 'build-candidate']
-    self.assertIn("if ($env:BASELINE_RELEASE_TAG) { $reuseArgs = @('--reuse-root', 'modular-reuse') }", build)
+    self.assertIs(inputs['admission_only']['default'], False)
+    self.assertIn("if ($env:BASELINE_RELEASE_TAG -and $env:ADMISSION_ONLY -ne 'true') { $reuseArgs = @('--reuse-root', 'modular-reuse') }", build)
+    self.assertIn("$admissionArgs = @('--baseline-admission-root', 'modular-reuse')", build)
     self.assertIn('build_vision_train_core_bootloader.py', build)
     self.assertIn('--core-version $env:CORE_VERSION', build)
     self.assertIn('--max-core-version $env:MAX_CORE_VERSION', build)

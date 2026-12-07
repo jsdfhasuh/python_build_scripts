@@ -131,7 +131,7 @@ def packagedInventory(z, summary):
   return fresh
 
 
-def prepare(tag, indexSha, output, *, releaseId=None, metadataOnly=False, modulesOnly=False):
+def prepare(tag, indexSha, output, *, releaseId=None, metadataOnly=False, modulesOnly=False, admissionOnly=False):
   require(isinstance(tag, str) and re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-preview\.[1-9][0-9]*)?', tag)
           and re.fullmatch(HEX, indexSha) and (releaseId is None or positive(releaseId)),
           'Select exact release tag, pinned index digest, and optional numeric ID')
@@ -204,17 +204,20 @@ def prepare(tag, indexSha, output, *, releaseId=None, metadataOnly=False, module
                  **{k: package[k] for k in ('bytes','sha256','manifest_sha256')}}
   origin = {'schema_version': 1, 'repository': RELEASE_REPO, 'release_id': release['id'], 'tag': tag,
             'index_sha256': indexSha, 'draft': release['draft'], 'assets': assets}
-  if not metadataOnly:
+  full = not (metadataOnly or modulesOnly or admissionOnly)
+  if full or modulesOnly:
     (output/'modules').mkdir()
     for m in mods.values():
       get(m['release_asset']['name'], m['archive_path'], MAX_MODULE_ARCHIVE_BYTES)
-  if not (metadataOnly or modulesOnly):
+  if full:
     prod = readJson(get(PRODUCT, 'source-product-summary.json', 32*1024**2))
     require(prod['core_sha256'] == summary['core_sha256'] and prod['build'] == core['build']
             and prod.get('status') == identity['product_status'], 'Source product acceptance differs')
+  if full or admissionOnly:
     archive = get(EVIDENCE, EVIDENCE, MAX_EVIDENCE_ARTIFACT_BYTES)
     with zipfile.ZipFile(archive) as z:
-      writeJson(output / 'source-installed-distributions.json', packagedInventory(z, summary))
+      if full:
+        writeJson(output / 'source-installed-distributions.json', packagedInventory(z, summary))
       for member, dest in (('reports/core-admission-runw.exe','source-admission-runw.exe'),
                            ('reports/core-admission-toolchain.json','source-admission-toolchain.json')):
         (output / dest).write_bytes(readEvidenceMember(z, 'build-evidence/' + member))
@@ -223,6 +226,7 @@ def prepare(tag, indexSha, output, *, releaseId=None, metadataOnly=False, module
     require(core['admission_bootloader_sha256'] == tool.get('bootloader_sha256') == fileHash(output/'source-admission-runw.exe')
             and core['core_update_launcher_sha256'] == tool.get('upgrade_launcher_sha256'),
             'Guarded binary and launcher must match the indexed Core manifest')
+  if full:
     get(index['core']['archive']['name'], 'source-core.zip', MAX_MODULE_ARCHIVE_BYTES)
     runId = identity['candidate_run_id']
     writeJson(output/'reuse-source.json', {
@@ -250,6 +254,7 @@ if __name__ == '__main__':
   modes = p.add_mutually_exclusive_group()
   modes.add_argument('--metadata-only', action='store_true')
   modes.add_argument('--modules-only', action='store_true')
+  modes.add_argument('--admission-only', action='store_true')
   args = p.parse_args()
   if args.request is not None:
     if args.release_tag or args.index_sha256 or args.release_id:
@@ -263,5 +268,5 @@ if __name__ == '__main__':
   if not args.release_tag or not args.index_sha256:
     p.error('both tag and index digest are required')
   receipt = prepare(args.release_tag, args.index_sha256, args.output, releaseId=args.release_id,
-                    metadataOnly=args.metadata_only, modulesOnly=args.modules_only)
+                    metadataOnly=args.metadata_only, modulesOnly=args.modules_only, admissionOnly=args.admission_only)
   print('Verified Release',receipt['release_id'], 'Downloaded bytes', receipt['downloaded_bytes'])

@@ -158,6 +158,16 @@ class ReleaseInputsTest(unittest.TestCase):
       self.assertNotIn('Core.zip',r['downloaded_assets'])
       self.assertEqual((dst/'modules'/self.name).exists(),hasZip)
       self.assertEqual(r['assets'][self.name]['digest'],'sha256:'+digest(self.mod))
+  def test_standalone_rebuild_reuses_only_original_startup_guard(self):
+    dst = self.root/'admission'
+    receipt = origin.prepare(self.tag, self.pin, dst, admissionOnly=True)
+    self.assertEqual(set(receipt['downloaded_assets']), {origin.INDEX, origin.SUMS, origin.IDENTITY, origin.BUILD, origin.EVIDENCE})
+    fresh = self.root/'fresh'
+    fresh.write_bytes(b'new compilation')
+    proof = {**self.contract, 'bootloader_sha256':digest(fresh.read_bytes())}
+    bootloader.selectOriginalAdmission(dst, fresh, proof)
+    self.assertEqual(fresh.read_bytes(), self.binary)
+    self.assertEqual(proof['admission_reused_from_release']['index_sha256'], self.pin)
   def test_wrong_pin_draft_visibility_and_asset_byte_mismatch(self):
     with self.assertRaises(BuildConfigError):
       origin.prepare(self.tag,'0'*64,self.root/'pin')
