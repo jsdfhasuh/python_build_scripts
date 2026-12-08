@@ -12,6 +12,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from urllib.response import addinfourl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from build_records import fileHash
@@ -75,7 +76,9 @@ class Origin:
         name, obj = self.objects[request.full_url]
         self.requests.append(name)
         require(obj is not None, f"Unexpected module archive request: {name}")
-        return obj.open("rb") if isinstance(obj, Path) else io.BytesIO(obj)
+        size = obj.stat().st_size if isinstance(obj, Path) else len(obj)
+        stream = obj.open("rb") if isinstance(obj, Path) else io.BytesIO(obj)
+        return addinfourl(stream, {"Content-Length": str(size)}, request.full_url, 200)
 
 
 def probe(args):
