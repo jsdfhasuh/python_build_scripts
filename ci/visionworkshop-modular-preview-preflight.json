@@ -1,13 +1,18 @@
 {
-  "candidate_run_id": 47768841489,
+  "candidate_run_id": 48014765927,
   "candidate_run_attempt": 1,
-  "candidate_builder_sha": "673ad6ddde58c464f79cf0f6a2f228e024d33448",
-  "app_sha": "6cd9f6a53b5406dfeeadb51de6ed180ba98ee2bc",
-  "core_version": "1.0.49",
+  "candidate_builder_sha": "134da4f80f8414440b2b50515d634b9c46e0080f",
+  "app_sha": "37bb012462d487a57d026501772db31ec1d8c01e",
+  "core_version": "1.0.50",
   "max_core_version": "1.1.0",
-  "build_id": "1.0.49+preview1",
-  "tag_name": "v1.0.49-preview.1",
-  "release_title": "VisionWorkshop v1.0.49 Preview 1 - Core 升级跳过已装模块重复校验",
+  "build_id": "1.0.50+preview1",
+  "tag_name": "v1.0.50-preview.1",
+  "release_title": "VisionWorkshop v1.0.50 Preview 1 - Core 升级验证",
   "expected_case_count": 26,
-  "release_repo": "jsdfhasuh/emo-vision-train-release"
+  "release_repo": "jsdfhasuh/emo-vision-train-release",
+  "reuse_baseline": {
+    "release_tag": "v1.0.49-preview.1",
+    "release_id": 473306770,
+    "index_sha256": "5019b6d852ed9e5c256447225fb81d7e908f13b04a8b02ab748e85b2edd60ad1"
+  }
 }
