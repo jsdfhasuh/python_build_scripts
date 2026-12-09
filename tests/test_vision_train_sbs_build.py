@@ -10,7 +10,7 @@ import zipfile
 
 from build_config import BuildConfigError
 from vision_train_sbs_archive import canonicalJson, digestJson, fileRows, packageMaterial
-from vision_train_sbs_build import baselineZip, bindPrevious, closure, moduleRecord, writeRecord
+from vision_train_sbs_build import baselineZip, bindPrevious, closure, fontFiles, moduleRecord, writeRecord
 
 
 def createFixture(base: Path) -> tuple[dict, dict]:
@@ -59,6 +59,28 @@ def createFixture(base: Path) -> tuple[dict, dict]:
 
 
 class SbsBuildTests(unittest.TestCase):
+  def testFontReceiptBindsActualCoreFilesAndRejectsSameSizeChanges(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      fonts = root / 'python/static/fonts'
+      fonts.mkdir(parents=True)
+      profile = {'core_prepared_resources': []}
+      expected = []
+      for name, data in [('NotoSansCJKsc-Regular.otf', b'font'), ('LICENSE-NotoSansCJK.txt', b'license')]:
+        (fonts / name).write_bytes(data)
+        row = {'path': 'static/fonts/' + name, 'size': len(data),
+               'sha256': hashlib.sha256(data).hexdigest()}
+        blob = b'blob ' + str(len(data)).encode('ascii') + b'\x00' + data
+        profile['core_prepared_resources'].append({**row, 'git_blob_sha1': hashlib.sha1(blob).hexdigest()})
+        expected.append({**row, 'path': 'python/' + row['path']})
+      self.assertEqual(fontFiles(root, profile), expected)
+      (fonts / 'NotoSansCJKsc-Regular.otf').write_bytes(b'FONT')
+      with self.assertRaisesRegex(BuildConfigError, 'digest differs'):
+        fontFiles(root, profile)
+      profile['core_prepared_resources'].pop(0)
+      with self.assertRaisesRegex(BuildConfigError, 'Missing or duplicate'):
+        fontFiles(root, profile)
+
   def testOriginalGeneratedRecordCanSelectWholePriorModuleButNeverPatchFreshBytes(self):
     from vision_train_modular_receipts import recordProjection
     from vision_train_sbs_receipts import captureSource, selectPrevious

@@ -35,6 +35,22 @@ def coreSlot(version: str, buildId: str) -> str:
   return 'core-' + digestJson([version, buildId])[:32]
 
 
+def fontFiles(core: Path, profile: dict) -> list[dict]:
+  """Bind the two offline-font receipt inputs without projecting the Core inventory."""
+  from vision_train_modular_build import verifyPreparedCoreResource
+  files = []
+  for name in ('NotoSansCJKsc-Regular.otf', 'LICENSE-NotoSansCJK.txt'):
+    relative = 'static/fonts/' + name
+    matches = [r for r in profile['core_prepared_resources'] if r['path'] == relative]
+    if len(matches) != 1:
+      raise BuildConfigError('Missing or duplicate fixed font resource: ' + relative)
+    declaration = matches[0]
+    path = 'python/' + relative
+    verifyPreparedCoreResource(core / path, declaration)
+    files.append({'path': path, 'size': declaration['size'], 'sha256': declaration['sha256']})
+  return files
+
+
 def copyZstandard(wheel: Path, core: Path, lock: dict) -> None:
   rejectLinks(wheel)
   if wheel.name != ZSTD_WHEEL or fileHash(wheel) != ZSTD_WHEEL_SHA256:
@@ -251,6 +267,7 @@ def finishCandidate(args, output: Path, reports: Path, core: Path, modules: Path
   filesBeforeFreeze = [{'path': name} for name, _ in regularFiles(core)]
   coreRecord = {'protocol_version': 5, 'launcher_api': 1, 'state_format': 1,
     'core_build_id': args.build_id, 'version': args.core_version, 'source': sourceIds,
+    'font_files': fontFiles(core, profile),
     'python': lock['python'], 'entrypoint': 'VisionWorkshopCore.exe',
     'dependency_lock_sha256': fileHash(core / 'dependency-lock.json'), 'catalog': metadataCatalog,
     'python_paths': ['python', 'site-packages', 'python/X-AnyLabeling'],
