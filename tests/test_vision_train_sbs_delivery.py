@@ -252,9 +252,24 @@ class SealedCandidateTests(unittest.TestCase):
       common={'main.py','module_contract.py','modular_update.py','update_storage.py','sbs_runtime.py'}
       for n in common|P5_RETIRED_ENTRIES:
         (source/n).write_bytes(b'# source fixture')
-      profile={'core_source_directories':[],'core_resource_directories':[],'core_resource_files':[],
+      old_tools={'scripts/capture_updater_states.py','scripts/verify_update_windows.py',
+                 'scripts/benchmark_update_candidate.py'}
+      kept_tools={'scripts/patchcore_pt_worker.py','scripts/verify_runtime_startup.py',
+                  'scripts/nested/verify_update_windows.py','ui/verify_update_windows.py'}
+      for name in sorted(old_tools|kept_tools):
+        path=source/name
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text(name,encoding='utf-8')
+      profile={'core_source_directories':['scripts','ui'],'core_resource_directories':[],
+               'core_resource_files':[],
                'vendor':{'anylabeling':{'path':'vendor'}}}
       for p5 in (True,False):
         target=base/str(p5);copyApplication(source,target,profile,p5=p5)
         got={p.name for p in (target/'python').glob('*.py')}
         self.assertEqual(got,common if p5 else common|P5_RETIRED_ENTRIES)
+        for name in sorted(old_tools|kept_tools):
+          path=target/'python'/name
+          if p5 and name in old_tools:
+            self.assertFalse(path.exists(),name)
+          else:
+            self.assertEqual(path.read_text(encoding='utf-8'),name)

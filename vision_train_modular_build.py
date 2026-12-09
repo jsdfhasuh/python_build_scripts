@@ -53,6 +53,9 @@ CORE_HANDOFF_BINARY = 'native/core-upgrade-handoff.exe'
 # These are old entry programs/transaction runners, not common ABI, catalog, IO, or storage helpers.
 P5_RETIRED_ENTRIES = frozenset({'launcher.py','updater.py','updater_gui.py','update_runner.py',
                                 'update_recovery.py','core_update.py','core_update_transaction.py'})
+# These developer tools exercise only the retired in-place updater; keep them in P4 and in source.
+P5_RETIRED_SCRIPTS = frozenset({'capture_updater_states.py','verify_update_windows.py',
+                                'benchmark_update_candidate.py'})
 
 
 def canonicalBytes(value: dict) -> bytes:
@@ -78,7 +81,8 @@ def copyFile(source: Path, destination: Path) -> None:
   shutil.copy2(source, destination)
 
 
-def copyTree(source: Path, destination: Path, *, excludeModels: bool = False) -> None:
+def copyTree(source: Path, destination: Path, *, excludeModels: bool = False,
+             omitRootFiles: frozenset[str] = frozenset()) -> None:
   rejectLinks(source)
   if not source.is_dir():
     raise BuildConfigError('Missing source/resource directory: ' + str(source))
@@ -89,7 +93,7 @@ def copyTree(source: Path, destination: Path, *, excludeModels: bool = False) ->
     folders[:] = [name for name in folders if name not in OMIT_SOURCE_PARTS
                   and not (excludeModels and base == source and name == 'models')]
     for name in names:
-      if name.endswith(('.pyc', '.pyo')):
+      if name.endswith(('.pyc', '.pyo')) or (name in omitRootFiles and base == source):
         continue
       path = base / name
       copyFile(path, destination / path.relative_to(source))
@@ -288,7 +292,8 @@ def copyApplication(source: Path, core: Path, profile: dict, *, p5: bool = False
     if path.name not in {'build.py', 'setup.py', 'test.py'} and (not p5 or path.name not in P5_RETIRED_ENTRIES):
       copyFile(path, python / path.name)
   for name in profile['core_source_directories']:
-    copyTree(source / name, python / name)
+    omit = P5_RETIRED_SCRIPTS if p5 and name == 'scripts' else frozenset()
+    copyTree(source / name, python / name, omitRootFiles=omit)
   for name in profile['core_resource_directories']:
     copyTree(source / name, python / name, excludeModels=name == 'static')
   for name in profile['core_resource_files']:

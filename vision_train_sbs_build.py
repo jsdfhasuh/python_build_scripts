@@ -299,12 +299,14 @@ def finishCandidate(args, output: Path, reports: Path, core: Path, modules: Path
                   Path(branding['icon_source']), crtRoot, crtProfile, sbsSource=source,
                   sbsOptional=tuple(root for spec in catalog.values() for root in spec['import_roots']))
   files = fileRows(core)
-  from vision_train_modular_build import P5_RETIRED_ENTRIES
+  from vision_train_modular_build import P5_RETIRED_ENTRIES, P5_RETIRED_SCRIPTS
   paths={row['path'] for row in files}
   required={'python/'+p for p in ('sbs_catalog.py','sbs_media.py','sbs_runtime.py','sbs_transfer.py',
             'module_runtime_check.py','module_runtime_check_snapshot.py','project__func/model_resources.py',
             'project__func/project_reopen.py')}
-  if not required<=paths or any('python/'+p in paths for p in P5_RETIRED_ENTRIES):
+  retired = {'python/'+p for p in P5_RETIRED_ENTRIES}
+  retired.update('python/scripts/'+p for p in P5_RETIRED_SCRIPTS)
+  if not required<=paths or paths & retired:
     raise BuildConfigError('The P5 Core is missing its product platform/diagnostics or contains pre-P5 runners')
   if {p['path'] for p in files if p['path'].lower().endswith(('python312.dll', 'python3.dll'))} != {
       '_internal/python312.dll', '_internal/python3.dll'}:
