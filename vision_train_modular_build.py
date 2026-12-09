@@ -1,4 +1,4 @@
-"""Build protocol-4 candidate Core and offline modules without the legacy publisher."""
+"""Build clean, independent P5 deliveries; P4 preparation is retained for existing clients."""
 
 import argparse
 import ast
@@ -29,21 +29,11 @@ from build_records import gitState
 from build_records import objectHash
 from build_records import rejectLinks
 from build_records import scanFiles
-from scripts.build_vision_train_core_bootloader import buildNativeExecutable
+from scripts.build_windows_native import buildNativeExecutable
 from scripts import verify_vision_train_modules as loader
-from vision_train_modular_archive import compressPackage
 from vision_train_modular_crt import loadRuntimeProfile
 from vision_train_modular_crt import prepareRuntime
 from vision_train_modular_crt import qualifyVendorCrt
-from vision_train_modular_index import CORE_ADMISSION_LOCK
-from vision_train_modular_index import CORE_UPGRADE_LAUNCHER
-from vision_train_modular_index import INDEX_FILE
-from vision_train_modular_index import writeModuleIndex
-from vision_train_modular_receipts import selectSourceStaging
-from vision_train_modular_reuse import ModuleContentChanged
-from vision_train_modular_reuse import readReuseSource
-from vision_train_modular_reuse import copyVerifiedArchive
-from vision_train_modular_reuse import validateReuseCore
 from vision_train_module_inventory import buildDependencyLock
 from vision_train_module_inventory import inventoryPayload
 from vision_train_module_inventory import importRoot
@@ -60,6 +50,9 @@ PROFILE = ROOT / 'ci/visionworkshop-modular.json'
 OMIT_SOURCE_PARTS = {'.git', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache'}
 CORE_HANDOFF_SOURCE = 'scripts/native/core-update-handoff.c'
 CORE_HANDOFF_BINARY = 'native/core-upgrade-handoff.exe'
+# These are old entry programs/transaction runners, not common ABI, catalog, IO, or storage helpers.
+P5_RETIRED_ENTRIES = frozenset({'launcher.py','updater.py','updater_gui.py','update_runner.py',
+                                'update_recovery.py','core_update.py','core_update_transaction.py'})
 
 
 def canonicalBytes(value: dict) -> bytes:
@@ -269,10 +262,10 @@ def copyPreparedCoreResources(assets: Path, core: Path, profile: dict) -> None:
     copyFile(source, core / 'python' / declaration['path'])
 
 
-def loadContract(source: Path):
+def loadContract(source: Path, *, protocol4: bool = True):
   path = source / 'module_contract.py'
   if not path.is_file() or not (source / 'module_runtime.py').is_file():
-    raise BuildConfigError('Application must provide the shared protocol-4 contract and manager')
+    raise BuildConfigError('Application must provide shared module ownership/ABI definitions')
   sys.path.insert(0, str(source))
   try:
     spec = importlib.util.spec_from_file_location('visionworkshop_application_module_contract', path)
@@ -280,16 +273,19 @@ def loadContract(source: Path):
     spec.loader.exec_module(contract)
   finally:
     sys.path.remove(str(source))
-  if contract.PROTOCOL_VERSION != 4 or contract.MODULE_API != 1:
+  if protocol4 and (contract.PROTOCOL_VERSION != 4 or contract.MODULE_API != 1):
     raise BuildConfigError('Unsupported application module contract')
+  if not protocol4 and not all(hasattr(contract, name) for name in (
+      'AUXILIARY_PAYLOAD_FILES','READLINE_COMPATIBILITY','MSVCP140_COMPATIBILITY','stable_version')):
+    raise BuildConfigError('Missing shared wheel/CRT ownership definitions required by P5')
   return contract
 
 
-def copyApplication(source: Path, core: Path, profile: dict) -> list[str]:
+def copyApplication(source: Path, core: Path, profile: dict, *, p5: bool = False) -> list[str]:
   python = core / 'python'
   python.mkdir(parents=True)
   for path in sorted(source.glob('*.py')):
-    if path.name not in {'build.py', 'setup.py', 'test.py'}:
+    if path.name not in {'build.py', 'setup.py', 'test.py'} and (not p5 or path.name not in P5_RETIRED_ENTRIES):
       copyFile(path, python / path.name)
   for name in profile['core_source_directories']:
     copyTree(source / name, python / name)
@@ -590,6 +586,8 @@ def buildFrozenCore(python: Path, info: dict, core: Path, metadata: dict, output
     raise BuildConfigError('Guarded Core must bind its bootloader in the embedded metadata')
   guardSpec = (guardedBootloaderSpec(compiler, admissionBootloader, admissionSha)
                if admissionBootloader is not None else '')
+  if guardSpec:
+    from vision_train_modular_index import CORE_ADMISSION_LOCK
   entry = compiler / 'visionworkshop_core.py'
   embedded = (core / 'core.json').read_bytes()
   if guardSpec and json.loads(embedded).get('admission_bootloader_sha256') != admissionSha:
@@ -711,6 +709,7 @@ def buildFrozenCore(python: Path, info: dict, core: Path, metadata: dict, output
   if (upgradeLauncher is not None) != ('core_update_launcher_sha256' in metadata):
     raise BuildConfigError('Core must bind its stable upgrade launcher in the embedded metadata')
   if upgradeLauncher is not None:
+    from vision_train_modular_index import CORE_UPGRADE_LAUNCHER
     rejectLinks(upgradeLauncher)
     if not guardSpec or fileHash(upgradeLauncher) != launcherSha:
       raise BuildConfigError('Stable Core upgrade launcher does not match its admitted manifest')
@@ -789,7 +788,11 @@ def buildCandidate(args) -> dict:
       raise BuildConfigError('Application checkout must be clean, exact and include pinned submodules')
     if not packagerState['commit'] or packagerState['dirty']:
       raise BuildConfigError('Packager checkout must be clean and identify its exact commit')
-    contract = loadContract(source)
+    if args.operation == 'build-sbs':
+      from vision_train_sbs_delivery import expectedPair, readNotes
+      expectedPair(sourceState, packagerState, args.expect_app_sha, args.expect_packager_sha)
+      args.bound_notes = readNotes(args.release_notes)
+    contract = loadContract(source, protocol4=args.operation != 'build-sbs')
     contract.stable_version(args.core_version)
     minimum, maximum = args.core_version, args.max_core_version
     if (args.operation != 'build-sbs'
@@ -838,7 +841,7 @@ def buildCandidate(args) -> dict:
       from vision_train_sbs_build import coreSlot
       core = core / 'versions' / coreSlot(args.core_version, args.build_id)
     modules = output / 'module-staging'
-    applicationRoots = copyApplication(source, core, profile)
+    applicationRoots = copyApplication(source, core, profile, p5=args.operation=='build-sbs')
     copyPreparedCoreResources(args.assets_root.resolve(), core, profile)
     branding = copyBranding(source, core, profile)
     loader.writeReport(reports / 'core-branding-source.json', branding)
@@ -871,6 +874,11 @@ def buildCandidate(args) -> dict:
         packagerState, ownership, resources, profile, distributions, applicationRoots, sourcePackage,
         lock, buildInfo, branding, crtRoot, crtProfile))
       return result
+    # The existing P4 workflow is explicitly isolated from P5 transport and cannot enter its freeze path.
+    from vision_train_modular_archive import compressPackage
+    from vision_train_modular_index import INDEX_FILE, writeModuleIndex
+    from vision_train_modular_receipts import selectSourceStaging
+    from vision_train_modular_reuse import ModuleContentChanged, readReuseSource, copyVerifiedArchive, validateReuseCore
     writeCanonical(core / contract.LOCK_FILE, lock, encoder=contract.canonical_json,
                     maximumBytes=contract.MAX_METADATA)
     handoffSource = source / CORE_HANDOFF_SOURCE
@@ -1020,7 +1028,7 @@ def buildCandidate(args) -> dict:
 
 def parseArgs(argv=None):
   parser = argparse.ArgumentParser(description=__doc__)
-  parser.add_argument('operation', choices=('prepare', 'crt', 'assets', 'build', 'build-sbs'))
+  parser.add_argument('operation', choices=('prepare', 'crt', 'assets', 'build', 'build-sbs','revise-module'))
   parser.add_argument('--profile', type=Path, default=PROFILE)
   parser.add_argument('--source-root', type=Path)
   parser.add_argument('--assets-root', type=Path)
@@ -1044,8 +1052,15 @@ def parseArgs(argv=None):
   parser.add_argument('--channel', choices=('stable', 'preview'), default='preview')
   parser.add_argument('--install-module', action='append', default=[],
                       help='Also put this optional module and its dependencies in the baseline ZIP')
-  parser.add_argument('--previous-media', type=Path,
-                      help='Verified prior P5 offline-bundle.json for compatible archive reuse')
+  parser.add_argument('--previous-media', type=Path, action='append', default=[],
+                      help='Prior P5 release/offline manifest with verified local materials; repeat for history')
+  parser.add_argument('--expect-app-sha', help='Full clean product Git revision')
+  parser.add_argument('--expect-packager-sha', help='Full clean builder Git revision')
+  parser.add_argument('--release-notes', type=Path, help='UTF-8 file containing the actual public release notes')
+  parser.add_argument('--from-candidate', type=Path, help='Previously sealed same-Core candidate')
+  parser.add_argument('--module-id')
+  parser.add_argument('--payload-dir',type=Path)
+  parser.add_argument('--payload-sha256',help='SHA-256 of the canonical sorted replacement file inventory')
   args = parser.parse_args(argv)
   if args.core_admission_bootloader and args.operation != 'build':
     parser.error('--core-admission-bootloader is only for a protocol-4 candidate build')
@@ -1062,11 +1077,22 @@ def parseArgs(argv=None):
     parser.error('build-sbs requires its pinned --zstandard-wheel and a positive release revision')
   if args.operation == 'build-sbs' and args.reuse_root:
     parser.error('Use --previous-media for P5 sources, not a P4 update source')
+  if args.operation in ('build-sbs','revise-module') and not all((args.source_root,args.release_notes,
+      args.expect_app_sha,args.expect_packager_sha, args.release_revision>0)):
+    parser.error('P5 requires --source-root, --expect-app-sha, --expect-packager-sha, --release-notes and a positive revision')
+  if args.operation == 'revise-module' and not all((args.from_candidate,args.module_id,
+      args.payload_dir,args.payload_sha256)):
+    parser.error('revise-module requires --from-candidate, --module-id, --payload-dir and --payload-sha256')
   return args
 
 
 def main(argv=None) -> int:
   args = parseArgs(argv)
+  if args.operation == 'revise-module':
+    from vision_train_sbs_revision import runRevision
+    result = runRevision(args)
+    print(json.dumps({'operation':args.operation,'status':result['status'],'output':str(args.output)}), flush=True)
+    return 0
   operations = {'prepare': prepareInputs, 'crt': prepareCrt, 'assets': prepareAssets,
                 'build': buildCandidate, 'build-sbs': buildCandidate}
   result = operations[args.operation](args)

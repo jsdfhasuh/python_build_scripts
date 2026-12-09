@@ -497,6 +497,9 @@ def collectArguments(*, yes: bool = False) -> list[str] | None:
 
 def main(argv: list[str] | None = None) -> int:
   configureConsole()
+  raw = list(sys.argv[1:] if argv is None else argv)
+  if raw[:1] == ['p5-release']:
+    return releaseMain(raw)
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('--yes', action='store_true', help='Skip final confirmation, not validation')
   parser.add_argument('--legacy', action='store_true', help='Open the unchanged legacy wizard')

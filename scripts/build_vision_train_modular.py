@@ -1,4 +1,4 @@
-"""Explicit protocol-4 candidate builder; never publishes a Release."""
+"""Explicit Windows candidate builder (P5 build-sbs/revise-module and existing P4); never publishes."""
 
 from pathlib import Path
 import sys

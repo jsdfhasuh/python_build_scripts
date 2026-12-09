@@ -1,0 +1,9 @@
+# VisionWorkshop P5 离线构建
+
+P5 是独立新安装，不走 P3/P4 的原地替换、恢复 runner 或定制 PyInstaller bootloader。保留 P4 专用构建脚本供现存 P4 工作流使用；其他产品的 legacy 打包入口不变。
+
+- 完整构建：Windows x64，使用固定的 CPython 3.12.10、PyInstaller 6.18.0、PyQt5 5.15.9，及独立完成依赖/CRT 准备的解释器。运行 `scripts/build_vision_train_modular.py build-sbs --help`。指定 `--source-root`、两仓 `--expect-app-sha` / `--expect-packager-sha`、全新 `--output`、已核对的依赖报告/资源/CRT、固定 zstandard wheel、Core 版本、渠道、修订和一份实际 UTF-8 `--release-notes`。构建开始及写出清单前均核对干净 Git 来源。可重复指定 `--previous-media`，引用历史 P5 清单及同目录或按清单相对路径存放的原分片；缺片往前查找，无可复用候选则重打对应组件。已有但内容异常的材料必须先查明，不伪装成正常缓存缺失。
+- 同 Core 资源修订：`revise-module --from-candidate <原候选> --source-root <产品仓> --expect-app-sha <40位> --expect-packager-sha <40位> --module-id <现有ID> --payload-dir <完整替换payload> --payload-sha256 <有序清单摘要> --release-revision <前次+1> --release-notes <说明> --output <新目录>`。清单摘要是 `vision_train_sbs_archive.digestJson(fileRows(payload))`。仅允许实际更改现有资源契约拥有的文件，不能用版本字段制造假变化，也不能修改来源锁定的第三方 RECORD/轮子、导入和 DLL 入口来冒充兼容。此类 ABI/所有权变化走联合构建。可连续产出 r2/r3；无需再冻结 Core。主清单记录本次双仓来源，Core 段保留原构建与双摘要。
+- 输出：`media/release-manifest.json` 和 `offline-bundle.json`、所有有序分片、根包、`reports/initial-snapshot.json` 及 `sbs-build-summary.json`。小根包解压后运行 `VisionWorkshop/VisionWorkshop.exe`。大于 1.8 GiB 的根 ZIP 按 1.5 GiB 分卷，和 `VisionWorkshop-Setup.ps1` 放在一起；它只依靠系统 PowerShell/.NET，将验证后的根包安装到**不存在的新目录**，或用 `-OutputZip` 重建普通 ZIP，不启动应用、不覆盖旧装。
+- 独立预检：`vision_train_sbs_delivery.validateCandidate(Path(candidate))` 在离线状态核对 Core 和所有模块的实际完整内容、启用模块、根快照、双仓及正式说明；发行编排和独立下载器另见 [P5 发布说明](p5-publication.md)。`rebindBaseline` 仅重封新输出，可绑定真实官方资产来源；不修改旧根或独立归档。默认未发布，不把本地复用字节当成官方资产已复用。
+- 冻结验收：从**实际已签收 GUI（或其已授权 Worker）**进入“组件中心 → 离线诊断”，记录实际诊断 PID、快照与输出；用 `scripts/verify_vision_train_sbs_report.py --install <安装根> --report <实测JSON> --case <项目> --pid <观测PID> --snapshot <32位id>` 复核 PID、场景、当前快照身份和原生 DLL。此命令不会启动内部 EXE、伪造进程身份或把受控资源输出当成真实 GPU/现场业务验收。

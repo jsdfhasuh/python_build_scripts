@@ -33,6 +33,7 @@ jobs:
         shell: powershell
         run: |
           & scripts/visionworkshop-downloader/test-downloader.ps1
+          & scripts/visionworkshop-downloader/test-p5.ps1
       - name: Read real public modular Release metadata (no large ZIPs)
         shell: powershell
         run: |
@@ -56,7 +57,7 @@ jobs:
           $size = (Get-Item -LiteralPath $file).Length
           $json = gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,isDraft,assets,url 2>$null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag $file --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --latest=false --title "Vision Workshop Downloader v$version" --notes "Independent Windows downloader for published Protocol 4 offline packages. Extract and double-click download.cmd."
+            gh release create $tag $file --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --latest=false --title "Vision Workshop Downloader v$version" --notes "Independent Windows downloader for published VisionWorkshop offline packages. Extract and double-click download.cmd."
             if ($LASTEXITCODE) { throw 'Downloader publication failed' }
             $json = gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,isDraft,assets,url
             if ($LASTEXITCODE) { throw 'Downloader release readback failed' }

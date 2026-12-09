@@ -1,5 +1,6 @@
 """Build a new P5 root and its immutable independent materials. Never publishes a release."""
 
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -11,7 +12,7 @@ import zipfile
 from build_config import BuildConfigError
 from build_records import fileHash
 from build_records import rejectLinks
-from scripts.build_vision_train_core_bootloader import buildNativeExecutable
+from scripts.build_windows_native import buildNativeExecutable
 from vision_train_sbs_archive import BLOCK
 from vision_train_sbs_archive import ZSTD_VERSION
 from vision_train_sbs_archive import ZSTD_WHEEL
@@ -23,6 +24,7 @@ from vision_train_sbs_archive import packageMaterial
 from vision_train_sbs_archive import regularFiles
 from vision_train_sbs_receipts import captureSource
 from vision_train_sbs_receipts import selectPrevious
+from vision_train_sbs_delivery import ABI, ENTRY, initialBoot, splitBaseline, verifyMaterial
 
 
 def writeRecord(path: Path, value: object) -> None:
@@ -130,42 +132,40 @@ def moduleRecord(moduleId: str, declaration: dict, ownership: dict, lock: dict,
 
 
 def bindPrevious(previous: Path, archive: dict, directory: Path) -> dict:
-  digest = hashlib.sha256()
-  total = 0
-  targets = []
-  for part in archive['parts']:
-    name, source = part['name'], part['source']
-    if (not name or source != {'kind': 'offline', 'path': name} or Path(name).name != name
-        or name in {'.', '..'} or any(c in name for c in '\\/:')):
-      raise BuildConfigError('Historical material is not a directly located offline part')
-    path = previous / name
-    rejectLinks(path)
-    partHash = hashlib.sha256()
-    with path.open('rb') as stream:
-      for block in iter(lambda: stream.read(BLOCK), b''):
-        partHash.update(block)
-        digest.update(block)
-    if partHash.hexdigest() != part['sha256'] or path.stat().st_size != part['size']:
-      raise BuildConfigError('Historical part identity mismatch: ' + name)
-    total += part['size']
-    targets.append((path, directory / name))
-  if total != archive['size'] or digest.hexdigest() != archive['sha256'] or archive['format'] != 'tar.zst':
-    raise BuildConfigError('Historical compressed stream no longer matches its complete identity')
-  for source, target in targets:
+  paths = verifyMaterial(previous, archive)
+  copied = copy.deepcopy(archive)
+  for source, part in zip(paths, copied['parts'], strict=True):
+    origin = part['source']
+    relative = origin['path'] if origin['kind'] == 'offline' else 'materials/'+part['sha256']+'/'+part['name']
+    target = directory / relative
+    if target.exists() and (target.stat().st_size != part['size'] or fileHash(target) != part['sha256']):
+      relative = 'materials/'+part['sha256']+'/'+part['name']
+      target = directory / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if origin['kind'] == 'github':
+      part['original_source'] = origin
+    part['source'] = {'kind':'offline', 'path':relative}
     if target.exists():
-      raise BuildConfigError('Conflicting output part: ' + target.name)
+      if target.stat().st_size != part['size'] or fileHash(target) != part['sha256']:
+        raise BuildConfigError('Conflicting historical material: ' + target.name)
+      continue
     try:
       target.hardlink_to(source)
     except OSError:
       with source.open('rb') as reader, target.open('xb') as writer:
         shutil.copyfileobj(reader, writer, BLOCK)
-      if fileHash(target) != fileHash(source):
+      if fileHash(target) != part['sha256']:
         raise BuildConfigError('Historical part copy did not verify: ' + target.name)
-  return archive
+  return copied
 
 
-def baselineZip(layout: Path, destination: Path) -> dict:
+def baselineZip(layout: Path, destination: Path, *, initialSnapshot: dict | None = None) -> dict:
   files = regularFiles(layout)
+  overlay = {}
+  if initialSnapshot is not None:
+    files = [(name,path) for name,path in files if not name.startswith('state/')]
+    overlay = {'state/install.lock':b'', 'state/boot.ini':initialBoot(initialSnapshot),
+               'state/snapshots/'+initialSnapshot['id']+'.json':canonicalJson(initialSnapshot)}
   size = 0
   with zipfile.ZipFile(destination, 'x', compression=zipfile.ZIP_DEFLATED, compresslevel=6,
                        allowZip64=True) as archive:
@@ -176,6 +176,12 @@ def baselineZip(layout: Path, destination: Path) -> dict:
       info = zipfile.ZipInfo('VisionWorkshop/' + relative + '/', (1980, 1, 1, 0, 0, 0))
       info.create_system, info.external_attr = 3, (0o40755 << 16) | 0x10
       archive.writestr(info, b'')
+    for relative, data in sorted(overlay.items()):
+      info = zipfile.ZipInfo('VisionWorkshop/' + relative, (1980, 1, 1, 0, 0, 0))
+      info.create_system, info.external_attr = 3, 0o100644 << 16
+      info.compress_type = zipfile.ZIP_DEFLATED
+      archive.writestr(info,data)
+      size += len(data)
     for relative, path in files:
       size += path.stat().st_size
       info = zipfile.ZipInfo('VisionWorkshop/' + relative, (1980, 1, 1, 0, 0, 0))
@@ -185,7 +191,7 @@ def baselineZip(layout: Path, destination: Path) -> dict:
         shutil.copyfileobj(source, output, BLOCK)
   length, digest = destination.stat().st_size, fileHash(destination)
   name = destination.name
-  return {'format': 'zip', 'size': length, 'sha256': digest, 'file_count': len(files),
+  return {'format': 'zip', 'size': length, 'sha256': digest, 'file_count': len(files)+len(overlay),
           'expanded_size': size, 'parts': [{'name': name, 'size': length, 'sha256': digest,
                                            'source': {'kind': 'offline', 'path': name}}]}
 
@@ -217,11 +223,13 @@ def finishCandidate(args, output: Path, reports: Path, core: Path, modules: Path
   release = {'channel': args.channel, 'core_version': args.core_version,
              'release_revision': args.release_revision}
   layout = core.parents[1]
-  previous = None
-  if args.previous_media:
-    previous = json.loads(args.previous_media.read_bytes())
+  history = []
+  for path in (args.previous_media or []):
+    previous = json.loads(path.read_bytes())
     if previous.get('protocol_version') != 5 or not isinstance(previous.get('modules'), dict):
       raise BuildConfigError('Prior media does not contain a P5 catalog')
+    history.append((path,previous))
+  missingHistory=[]
   copyZstandard(args.zstandard_wheel, core, lock)
   writeRecord(core / 'dependency-lock.json', lock)
   catalog = makeCatalog(profile, ownership, distributions, resources, sourcePackage)
@@ -235,24 +243,34 @@ def finishCandidate(args, output: Path, reports: Path, core: Path, modules: Path
     writeRecord(base / 'module.json', record)
     writeRecord(base / 'module-files.json', files)
     receipt = captureSource(name, record, files, base / 'payload', distributions, lock)
-    prior = previous['modules'].get(name, {}) if previous else {}
-    if previous and prior and prior.get('content_sha256') != record['content_sha256']:
-      original = args.previous_media.parent.parent / 'reports/shipped-wheel-evidence' / (name + '.json')
-      receipt, differences = selectPrevious(receipt, original, prior, distributions)
-      if differences:
-        sourceSelections[name] = differences
-    receiptPath = receiptDir / (name + '.json')
-    writeRecord(receiptPath, receipt)
     contractId, contentId = record['contract_sha256'], record['content_sha256']
-    if name in sourceSelections:
-      # Packaged bytes come entirely from the selected historical archive, never a hybrid staging tree.
-      contentId = receipt['content_sha256']
     metadataCatalog[name] = {'label': declaration['label'], 'kind': declaration['kind'],
                              'requires': declaration['requires'], 'contract_sha256': contractId}
-    if prior.get('content_sha256') == contentId and prior.get('contract_sha256') == contractId:
-      archive = bindPrevious(args.previous_media.parent, prior['archive'], media)
+    previousRows=[(path,doc['modules'][name]) for path,doc in history if name in doc['modules']]
+    previousRows.sort(key=lambda item:item[1].get('content_sha256') != contentId)
+    archive=None
+    for path,prior in previousRows:
+      if prior.get('contract_sha256')!=contractId:
+        continue
+      used, differences = receipt, {}
+      if prior.get('content_sha256')!=contentId:
+        original=path.parent.parent/'reports/shipped-wheel-evidence'/(name+'.json')
+        used,differences=selectPrevious(receipt,original,prior,distributions)
+        if not differences:
+          continue
+      try:
+        archive=bindPrevious(path.parent,prior['archive'],media)
+      except FileNotFoundError:
+        missingHistory.append({'module':name,'archive_sha256':prior['archive']['sha256']})
+        continue
+      if differences:
+        receipt,contentId=used,used['content_sha256']
+        sourceSelections[name]=differences
       reused.append(name)
-    else:
+      break
+    receiptPath=receiptDir/(name+'.json')
+    writeRecord(receiptPath,receipt)
+    if archive is None:
       rows = [{'path': 'payload/' + row['path'], 'size': row['size'], 'sha256': row['sha256']}
               for row in files]
       rows.extend({'path': p, 'size': (base / p).stat().st_size, 'sha256': fileHash(base / p)}
@@ -281,6 +299,13 @@ def finishCandidate(args, output: Path, reports: Path, core: Path, modules: Path
                   Path(branding['icon_source']), crtRoot, crtProfile, sbsSource=source,
                   sbsOptional=tuple(root for spec in catalog.values() for root in spec['import_roots']))
   files = fileRows(core)
+  from vision_train_modular_build import P5_RETIRED_ENTRIES
+  paths={row['path'] for row in files}
+  required={'python/'+p for p in ('sbs_catalog.py','sbs_media.py','sbs_runtime.py','sbs_transfer.py',
+            'module_runtime_check.py','module_runtime_check_snapshot.py','project__func/model_resources.py',
+            'project__func/project_reopen.py')}
+  if not required<=paths or any('python/'+p in paths for p in P5_RETIRED_ENTRIES):
+    raise BuildConfigError('The P5 Core is missing its product platform/diagnostics or contains pre-P5 runners')
   if {p['path'] for p in files if p['path'].lower().endswith(('python312.dll', 'python3.dll'))} != {
       '_internal/python312.dll', '_internal/python3.dll'}:
     raise BuildConfigError('Unexpected embedded Python runtime ownership')
@@ -339,12 +364,18 @@ def finishCandidate(args, output: Path, reports: Path, core: Path, modules: Path
     'from sbs_runtime import initialise_layout;'
     'initialise_layout(Path(sys.argv[2]),json.loads(Path(sys.argv[3]).read_bytes()))',
     str(source), str(layout), str(recordPath)], check=True, timeout=60)
-  baseline = baselineZip(layout, media / ('VisionWorkshop-' + args.core_version + '-r'
-                                         + str(args.release_revision) + '.zip'))
+  baselineFile=media/('VisionWorkshop-'+args.core_version+'-r'+str(args.release_revision)+'.zip')
+  baseline,bootstrap=splitBaseline(baselineFile,baselineZip(layout,baselineFile))
   releaseDoc = {'protocol_version': 5, 'launcher_api': 1, 'state_format': 1, **release,
+                'release_notes': args.bound_notes, 'python': ABI, 'entrypoint': ENTRY,
                 'source': sourceIds, 'core': {'core_build_id': args.build_id, 'source': sourceIds,
-                'manifest_sha256': manifest, 'inventory_sha256': inventory, 'archive': coreArchive},
+                'manifest_sha256': manifest, 'inventory_sha256': inventory, 'archive': coreArchive,
+                'dependency_lock_sha256':coreRecord['dependency_lock_sha256']},
                 'modules': selected, 'baseline': baseline}
+  if bootstrap:
+    releaseDoc['baseline_bootstrap']=bootstrap
+  from vision_train_sbs_delivery import confirmPair
+  confirmPair(source,Path(__file__).resolve().parent,sourceIds)
   writeRecord(media / 'release-manifest.json', releaseDoc)
   writeRecord(media / 'offline-bundle.json', releaseDoc)
   result = {'status': 'BUILT', 'protocol_version': 5, 'published': False,
@@ -352,6 +383,9 @@ def finishCandidate(args, output: Path, reports: Path, core: Path, modules: Path
             'source': sourceIds, 'release': release, 'baseline': baseline, 'snapshot': snapshot['id'],
             'core_slot': core.name, 'core_manifest_sha256': manifest, 'core_inventory_sha256': inventory,
             'module_count': len(selected), 'reused_module_archives': reused,
+            'missing_prior_parts_rebuilt_or_relocated':missingHistory,
+            'release_manifest_sha256':fileHash(media/'release-manifest.json'),
+            'local_reused_compressed_bytes':sum(selected[name]['archive']['size'] for name in reused),
             'verified_original_RECORD_selections': sourceSelections,
             'launcher_source_sha256': fileHash(launcherSource), 'launcher_sha256': fileHash(launcher),
             'launcher_compile_log_sha256': fileHash(log)}

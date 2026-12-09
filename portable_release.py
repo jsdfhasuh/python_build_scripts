@@ -748,6 +748,10 @@ def main(argv: list[str] | None = None) -> int:
   originalDirectory = Path.cwd()
   originalEnvironment = {name: os.environ.get(name) for name in ('SOURCE_ROOT', 'RELEASE_TAG')}
   try:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw[:1] == ['p5-release']:
+      from vision_train_sbs_publish import main as sbsMain
+      return sbsMain(raw[1:])
     args = makeParser().parse_args(argv)
     # Resolve user CLI paths before adopting the legacy packager working directory.
     for name in ('source_root', 'config', 'build_record_path', 'release_body_path', 'delta_base_lock'):
