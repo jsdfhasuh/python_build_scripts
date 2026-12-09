@@ -581,7 +581,8 @@ def guardedBootloaderSpec(compiler: Path, source: Path, expected: str) -> str:
 
 def buildFrozenCore(python: Path, info: dict, core: Path, metadata: dict, output: Path, reports: Path,
                     icon: Path, crtRoot: Path, crtProfile: dict, *,
-                    admissionBootloader: Path | None = None, upgradeLauncher: Path | None = None) -> None:
+                    admissionBootloader: Path | None = None, upgradeLauncher: Path | None = None,
+                    sbsSource: Path | None = None, sbsOptional: tuple[str, ...] = ()) -> None:
   compiler = output / 'compiler-input'
   compiler.mkdir()
   admissionSha = metadata.get('admission_bootloader_sha256')
@@ -589,27 +590,44 @@ def buildFrozenCore(python: Path, info: dict, core: Path, metadata: dict, output
     raise BuildConfigError('Guarded Core must bind its bootloader in the embedded metadata')
   guardSpec = (guardedBootloaderSpec(compiler, admissionBootloader, admissionSha)
                if admissionBootloader is not None else '')
-  template = (ROOT / 'scripts/modular_product_launcher.py').read_text(encoding='utf-8')
-  marker = "EMBEDDED_CORE_JSON = '__BUILD_CORE_JSON__'"
-  if template.count(marker) != 1:
-    raise BuildConfigError('The stdlib launcher template is not unique')
   entry = compiler / 'visionworkshop_core.py'
   embedded = (core / 'core.json').read_bytes()
   if guardSpec and json.loads(embedded).get('admission_bootloader_sha256') != admissionSha:
     raise BuildConfigError('Embedded Core admission identity differs from the selected bootloader')
-  entry.write_text(template.replace(marker, 'EMBEDDED_CORE_JSON = '
-                   + repr(embedded.decode('utf-8'))), encoding='utf-8')
+  p5 = sbsSource is not None
+  if p5:
+    if guardSpec or upgradeLauncher or metadata['protocol_version'] != 5:
+      raise BuildConfigError('Protocol 5 uses only the ordinary PyInstaller bootloader')
+    identity = {'protocol_version': 5, 'core_build_id': metadata['core_build_id'],
+                'manifest_sha256': hashlib.sha256(embedded).hexdigest()}
+    entry.write_text('import sys\nsys.dont_write_bytecode = True\n'
+                     'from sbs_runtime import launch_frozen\n'
+                     'raise SystemExit(launch_frozen(' + repr(identity) + '))\n', encoding='utf-8')
+  else:
+    template = (ROOT / 'scripts/modular_product_launcher.py').read_text(encoding='utf-8')
+    marker = "EMBEDDED_CORE_JSON = '__BUILD_CORE_JSON__'"
+    if template.count(marker) != 1:
+      raise BuildConfigError('The stdlib launcher template is not unique')
+    entry.write_text(template.replace(marker, 'EMBEDDED_CORE_JSON = '
+                     + repr(embedded.decode('utf-8'))), encoding='utf-8')
+  programName = 'VisionWorkshopCore' if p5 else 'VisionWorkshop'
+  bootstrap = {'sbs_runtime', 'update_filesystem', 'update_contract', 'update_storage'} if p5 else set()
   replacements = {name: str(crtRoot / 'dlls' / name)
                    for name in ('vcruntime140.dll', 'vcruntime140_1.dll')}
   native = [(str(Path(info['base_prefix']) / 'python3.dll'), '.')]
   native.extend((path, '.') for path in replacements.values())
   excluded = set(loader.STDLIB_EXCLUDED) | set(metadata['import_roots'])
-  excluded.update(root for item in metadata['catalog'].values() for root in item['import_roots'])
+  excluded.update(root for item in metadata['catalog'].values() for root in item.get('import_roots', []))
+  excluded.update(sbsOptional)
+  excluded.difference_update(bootstrap)
   hidden = loader.collectStdlibModules(info)
+  if p5:
+    hidden = sorted(set(hidden) | bootstrap)
   specification = compiler / 'VisionWorkshop.spec'
   specification.write_text(
     'import json\nfrom pathlib import Path\n' + guardSpec +
-    'a = Analysis(' + repr([str(entry)]) + ', pathex=[], binaries=' + repr(native) + ', datas=[],\n'
+    'a = Analysis(' + repr([str(entry)]) + ', pathex=' + repr([str(sbsSource)] if p5 else [])
+    + ', binaries=' + repr(native) + ', datas=[],\n'
     '  hiddenimports=' + pprint.pformat(hidden) + ',\n'
     '  hookspath=[], runtime_hooks=[], excludes=' + repr(sorted(excluded)) + ', noarchive=False)\n'
     'original_binaries = list(a.binaries)\n'
@@ -623,10 +641,10 @@ def buildFrozenCore(python: Path, info: dict, core: Path, metadata: dict, output
     '}), encoding="utf-8")\n'
     'pyz = PYZ(a.pure)\n'
     'exe = ' + ('GuardedEXE' if guardSpec else 'EXE') +
-    '(pyz, a.scripts, [], exclude_binaries=True, name="VisionWorkshop",\n'
+    '(pyz, a.scripts, [], exclude_binaries=True, name=' + repr(programName) + ',\n'
     '  debug=False, bootloader_ignore_signals=False, strip=False, upx=False, console=False,\n'
     '  icon=' + repr(str(icon)) + ')\n'
-    'coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="VisionWorkshop")\n',
+    'coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name=' + repr(programName) + ')\n',
     encoding='utf-8')
   environment = loader.cleanBuildEnvironment(info, output)
   loader.writeReport(reports / 'core-build-environment.json', {
@@ -675,11 +693,15 @@ def buildFrozenCore(python: Path, info: dict, core: Path, metadata: dict, output
   if leaked:
     raise BuildConfigError('Third-party compiler test dependencies leaked into the frozen stdlib Core')
   optional = set(metadata['import_roots'])
-  optional.update(root for item in metadata['catalog'].values() for root in item['import_roots'])
+  optional.update(root for item in metadata['catalog'].values() for root in item.get('import_roots', []))
+  optional.update(sbsOptional)
+  optional.difference_update(bootstrap)
+  if p5 and not bootstrap.issubset({item[0] for item in analysis['pure']}):
+    raise BuildConfigError('The stock onedir did not embed the complete early-admission code')
   if any(item[0].split('.')[0] in optional for item in analysis['pure']):
     raise BuildConfigError('Application or optional packages were frozen into the stdlib Core')
-  built = output / 'compiler-output/VisionWorkshop'
-  copyFile(built / 'VisionWorkshop.exe', core / 'VisionWorkshop.exe')
+  built = output / 'compiler-output' / programName
+  copyFile(built / (programName + '.exe'), core / (programName + '.exe'))
   copyTree(built / '_internal', core / '_internal')
   if guardSpec:
     admissionLock = core / CORE_ADMISSION_LOCK
@@ -698,7 +720,7 @@ def buildFrozenCore(python: Path, info: dict, core: Path, metadata: dict, output
   for record in metadata['preload_dlls']:
     if fileHash(core / record['path']) != record['sha256']:
       raise BuildConfigError('Frozen Core ABI DLL differs from the selected interpreter')
-  loader.inspectCoreArchive(python, core / 'VisionWorkshop.exe', reports, environment)
+  loader.inspectCoreArchive(python, core / (programName + '.exe'), reports, environment)
 
 
 def moduleTransfers(archives: list[dict], reused: dict) -> dict:
@@ -756,6 +778,8 @@ def buildCandidate(args) -> dict:
   reports.mkdir()
   result = {'status': 'FAIL', 'published': False, 'product_acceptance': 'NOT_RUN',
             'gpu_hardware': 'NOT_RUN', 'scope': 'Protocol-4 modular candidate; no Release publication'}
+  if args.operation == 'build-sbs':
+    result['scope'] = 'Independent Protocol-5 candidate; no Release publication'
   try:
     if os.name != 'nt':
       raise BuildConfigError('Real modular product construction requires Windows')
@@ -768,7 +792,8 @@ def buildCandidate(args) -> dict:
     contract = loadContract(source)
     contract.stable_version(args.core_version)
     minimum, maximum = args.core_version, args.max_core_version
-    if contract.stable_version(minimum) >= contract.stable_version(maximum):
+    if (args.operation != 'build-sbs'
+        and contract.stable_version(minimum) >= contract.stable_version(maximum)):
       raise BuildConfigError('Core compatibility interval must be nonempty')
     profile, pins = loadProfile(args.profile)
     crtProfile = loadRuntimeProfile(ROOT / profile['crt_profile'], contract)
@@ -789,7 +814,8 @@ def buildCandidate(args) -> dict:
     provenance = readProvenance(args.install_report)
     seeds = pinnedSeeds(profile, pins)
     ownership = resolveOwnership(distributions, seeds, providers=profile['distribution_providers'],
-                                  sourceRequirements={'feature.yolo': vendor['ultralytics']['requirements']})
+      sourceRequirements={'feature.yolo': vendor['ultralytics']['requirements']},
+      includeConsumers=args.operation == 'build-sbs')
     for name in ownership['distribution_owners']:
       if distributions[name]['version'] != pins.get(name):
         raise BuildConfigError('Dependency closure contains an unpinned or changed version: ' + name)
@@ -808,6 +834,9 @@ def buildCandidate(args) -> dict:
     loader.writeReport(reports / 'ownership.json', ownership)
     loader.writeReport(reports / 'installed-file-ownership.json', inventory)
     core = output / 'layout/VisionWorkshop'
+    if args.operation == 'build-sbs':
+      from vision_train_sbs_build import coreSlot
+      core = core / 'versions' / coreSlot(args.core_version, args.build_id)
     modules = output / 'module-staging'
     applicationRoots = copyApplication(source, core, profile)
     copyPreparedCoreResources(args.assets_root.resolve(), core, profile)
@@ -836,6 +865,12 @@ def buildCandidate(args) -> dict:
       'msvcp_compatibility': contract.MSVCP140_COMPATIBILITY,
       'core_crt_profile_sha256': fileHash(ROOT / profile['crt_profile'])})
     lock['distributions']['ultralytics'] = sourcePackage
+    if args.operation == 'build-sbs':
+      from vision_train_sbs_build import finishCandidate
+      result.update(finishCandidate(args, output, reports, core, modules, source, sourceState,
+        packagerState, ownership, resources, profile, distributions, applicationRoots, sourcePackage,
+        lock, buildInfo, branding, crtRoot, crtProfile))
+      return result
     writeCanonical(core / contract.LOCK_FILE, lock, encoder=contract.canonical_json,
                     maximumBytes=contract.MAX_METADATA)
     handoffSource = source / CORE_HANDOFF_SOURCE
@@ -985,7 +1020,7 @@ def buildCandidate(args) -> dict:
 
 def parseArgs(argv=None):
   parser = argparse.ArgumentParser(description=__doc__)
-  parser.add_argument('operation', choices=('prepare', 'crt', 'assets', 'build'))
+  parser.add_argument('operation', choices=('prepare', 'crt', 'assets', 'build', 'build-sbs'))
   parser.add_argument('--profile', type=Path, default=PROFILE)
   parser.add_argument('--source-root', type=Path)
   parser.add_argument('--assets-root', type=Path)
@@ -1004,24 +1039,36 @@ def parseArgs(argv=None):
   parser.add_argument('--core-version', default='0.0.0')
   parser.add_argument('--max-core-version', default='0.0.1')
   parser.add_argument('--build-id', default=time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()))
+  parser.add_argument('--zstandard-wheel', type=Path, help='Pinned cp312-win_amd64 protocol-5 wheel')
+  parser.add_argument('--release-revision', type=int, default=1)
+  parser.add_argument('--channel', choices=('stable', 'preview'), default='preview')
+  parser.add_argument('--install-module', action='append', default=[],
+                      help='Also put this optional module and its dependencies in the baseline ZIP')
+  parser.add_argument('--previous-media', type=Path,
+                      help='Verified prior P5 offline-bundle.json for compatible archive reuse')
   args = parser.parse_args(argv)
   if args.core_admission_bootloader and args.operation != 'build':
     parser.error('--core-admission-bootloader is only for a protocol-4 candidate build')
   if args.core_upgrade_launcher and not args.core_admission_bootloader:
     parser.error('--core-upgrade-launcher requires --core-admission-bootloader')
-  if args.operation in ('assets', 'build') and (args.source_root is None or args.assets_root is None):
+  if args.operation in ('assets', 'build', 'build-sbs') and (args.source_root is None or args.assets_root is None):
     parser.error('--source-root and an isolated --assets-root are required for assets/build')
   if args.operation == 'crt' and args.source_root is None:
     parser.error('--source-root is required to verify the shared CRT contract')
-  if args.operation == 'build' and (not args.install_report or any(getattr(args, field) is None
+  if args.operation in ('build', 'build-sbs') and (not args.install_report or any(getattr(args, field) is None
       for field in ('build_python', 'runtime_python', 'torch_install_report', 'crt_root'))):
     parser.error('build requires build/runtime Python, installation reports and the prepared official CRT')
+  if args.operation == 'build-sbs' and (args.zstandard_wheel is None or args.release_revision < 1):
+    parser.error('build-sbs requires its pinned --zstandard-wheel and a positive release revision')
+  if args.operation == 'build-sbs' and args.reuse_root:
+    parser.error('Use --previous-media for P5 sources, not a P4 update source')
   return args
 
 
 def main(argv=None) -> int:
   args = parseArgs(argv)
-  operations = {'prepare': prepareInputs, 'crt': prepareCrt, 'assets': prepareAssets, 'build': buildCandidate}
+  operations = {'prepare': prepareInputs, 'crt': prepareCrt, 'assets': prepareAssets,
+                'build': buildCandidate, 'build-sbs': buildCandidate}
   result = operations[args.operation](args)
   print(json.dumps({'operation': args.operation, 'status': result.get('status', 'PREPARED'),
                     'output': str(args.output)}, ensure_ascii=False), flush=True)

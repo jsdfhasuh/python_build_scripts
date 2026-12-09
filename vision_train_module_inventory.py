@@ -133,7 +133,8 @@ def readProvenance(paths: list[Path]) -> dict[str, dict]:
 
 
 def resolveOwnership(distributions: dict, seeds: dict[str, list[str]],
-                     *, providers: dict[str, str], sourceRequirements: dict | None = None) -> dict:
+                     *, providers: dict[str, str], sourceRequirements: dict | None = None,
+                     includeConsumers: bool = False) -> dict:
   from packaging.requirements import Requirement
 
   sourceRequirements = sourceRequirements or {}
@@ -248,6 +249,9 @@ def resolveOwnership(distributions: dict, seeds: dict[str, list[str]],
       if name in owners and owners[name] not in (owner, 'core'):
         requires[owner].add(owners[name])
   return {'distribution_owners': dict(sorted(owners.items())),
+          **({'consumer_distributions': {owner: sorted(name for name, users in consumers.items()
+                                                       if owner in users) for owner in seeds}}
+             if includeConsumers else {}),
           'import_owners': dict(sorted(roots.items())),
           'requires': {key: sorted(value) for key, value in requires.items()},
           'compatibility_findings': sorted(findings, key=objectHash)}
