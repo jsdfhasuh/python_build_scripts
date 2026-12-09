@@ -182,6 +182,7 @@ class SealedCandidateTests(unittest.TestCase):
         readNotes(path)
 
   def testFrozenReportChecksCaseObservedPidMountedGenerationAndNativeDll(self):
+    from path_boundary import ioPath
     from scripts.verify_vision_train_sbs_report import verifyReport
     with tempfile.TemporaryDirectory() as temp:
       p=Path(temp);c=p/'candidate';sealedCandidate(c)
@@ -192,15 +193,38 @@ class SealedCandidateTests(unittest.TestCase):
            'executable':str(core/ENTRY),'result':{'fixture':True},'network_attempts':[],'python_files':[native],
            'native_files':[native],'runtime_identity':{'modules':{},'core_sha256':snap['core']['manifest_sha256'],
                                                        'generation':int(digestJson(snap)[:15],16)}}
-      f=p/'test-report.json';f.write_bytes(canonicalJson(row))
+      f=p/'test-report.json'
       args={'case':'core','expectedPid':123,'snapshotId':snap['id']}
-      self.assertEqual(verifyReport(root,f,**args)['report_sha256'],fileHash(f))
+      def verify(report, **overrides):
+        f.write_bytes(canonicalJson(report))
+        return verifyReport(root,f,**(args|overrides))
+      def reportDll(evidence):
+        return dict(row, python_files=[evidence], native_files=[evidence])
+      self.assertEqual(verify(row)['report_sha256'],fileHash(f))
+      if os.name=='nt':
+        extended=reportDll(dict(native,path=str(ioPath(dll))))
+        extended['executable']=str(ioPath(core/ENTRY))
+        self.assertTrue(extended['executable'].startswith('\\\\?\\'))
+        self.assertEqual(verify(extended)['report_sha256'],fileHash(f))
       for changed in ({'case':'pt'},{'expectedPid':124}):
         with self.assertRaises(BuildConfigError):
-          verifyReport(root,f,**dict(args,**changed))
-      row['runtime_identity']['generation']+=1;f.write_bytes(canonicalJson(row))
+          verify(row,**changed)
       with self.assertRaises(BuildConfigError):
-        verifyReport(root,f,**args)
+        verify(dict(row,runtime_identity=dict(row['runtime_identity'],generation=0)))
+      wrong=core/'wrong.exe';shutil.copyfile(core/ENTRY,wrong)
+      outside=p/ENTRY;outside.hardlink_to(core/ENTRY)
+      otherDll=p/dll.name;otherDll.hardlink_to(dll)
+      self.assertTrue(outside.samefile(core/ENTRY) and otherDll.samefile(dll))
+      for label,bad in (
+          ('wrong exe, same bytes',dict(row,executable=str(wrong))),
+          ('out-of-slot exe hard link',dict(row,executable=str(outside))),
+          ('out-of-slot dll hard link',reportDll(dict(native,path=str(otherDll)))),
+          ('wrong dll hash',reportDll(dict(native,sha256='0'*64)))):
+        with self.subTest(label=label),self.assertRaises(BuildConfigError):
+          verify(bad)
+      exe=core/ENTRY;exe.write_bytes(b'?'*exe.stat().st_size)
+      with self.assertRaisesRegex(BuildConfigError,'pinned Core inventory'):
+        verify(row)
 
   def testOfflineNestedAndOfficialOriginalSourcesArePreserved(self):
     with tempfile.TemporaryDirectory() as temp:

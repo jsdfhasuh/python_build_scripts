@@ -3,12 +3,34 @@
 import argparse
 from pathlib import Path
 import json
+import os
 import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from build_records import fileHash
+from build_records import fileHash, rejectLinks
+from path_boundary import ioPath, logicalPath
 from vision_train_sbs_archive import digestJson
 from vision_train_sbs_delivery import ABI, ENTRY, hashValue, readFile, require
+
+
+def matchesInstalledFile(reported: str, expected: Path) -> bool:
+  if not isinstance(reported, str):
+    return False
+  actual = Path(reported)
+  plain = logicalPath(expected)
+  extended = ioPath(expected)
+  if (not actual.is_absolute() or '..' in actual.parts
+      or Path(actual.anchor) not in (Path(plain.anchor), Path(extended.anchor))):
+    return False
+  try:
+    # A genuine 8.3 spelling may differ lexically. Do not follow an out-of-slot
+    # symlink or junction to make it equal. samefile alone also accepts hard links.
+    if actual not in (plain, extended):
+      rejectLinks(actual)
+    return (extended.is_file() and logicalPath(actual.resolve(strict=True)) == plain
+            and os.path.samefile(reported, extended))
+  except (OSError, RuntimeError):
+    return False
 
 
 def verifyReport(install, reportPath, *, case, expectedPid, snapshotId):
@@ -25,16 +47,19 @@ def verifyReport(install, reportPath, *, case, expectedPid, snapshotId):
           and type(expectedPid) is int and expectedPid>0 and report.get('pid')==expectedPid
           and report.get('python')==ABI['version'] and report.get('platform')=='win32'
           and mounted['python']==ABI and mounted['entrypoint']==ENTRY
-          and Path(report['executable']).resolve()==core/ENTRY and (core/ENTRY).is_file()
+          and matchesInstalledFile(report['executable'], core/ENTRY)
           and report.get('runtime_identity')==expected and report.get('network_attempts')==[]
           and isinstance(report.get('result'),dict) and bool(report['result']),
           'Not a successful offline result from the specified case/PID/Core/mounted snapshot')
   table=core/'core-files.json'
   require(fileHash(table)==snapshot['core']['inventory_sha256'],'Wrong diagnostic Core inventory')
   native='_internal/python312.dll';rows=readFile(table)['files']
+  entry=next((r for r in rows if r['path']==ENTRY),None)
+  require(entry and (core/ENTRY).stat().st_size==entry['size'] and fileHash(core/ENTRY)==entry['sha256'],
+          'Installed diagnostic executable differs from the pinned Core inventory')
   pinned=next((r for r in rows if r['path']==native),None)
   dlls=[v for v in report['python_files'] if Path(v['path']).name.casefold()=='python312.dll']
-  require(pinned and len(dlls)==1 and Path(dlls[0]['path']).resolve()==core/native
+  require(pinned and len(dlls)==1 and matchesInstalledFile(dlls[0]['path'], core/native)
           and dlls[0]['bytes']==pinned['size'] and dlls[0]['sha256']==pinned['sha256']==fileHash(core/native)
           and dlls[0] in report['native_files'],'No native DLL evidence matching this slot')
   if case=='dataloader-spawn':
