@@ -169,13 +169,14 @@ jobs:
 
   publish:
     if: github.repository == 'jsdfhasuh/python_build_scripts' && github.ref == 'refs/heads/master' && inputs.operation == 'publish-reviewed'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
-      - name: Check out exactly the same reviewed publisher (no product checkout)
+      - name: Check out the release controller and its parent (no product checkout)
         uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
@@ -191,12 +192,21 @@ jobs:
           set -euo pipefail
           [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$STAGE_RUN_ID" =~ ^[1-9][0-9]*$ && "$RELEASE_ID" =~ ^[1-9][0-9]*$ && "$PRODUCT_SHA" =~ ^[0-9a-f]{40}$ && "$RECEIPT_SHA" =~ ^[0-9a-f]{64}$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STAGE_RUN_ID" > "$RUNNER_TEMP/stage-run.json"
-          jq -e --arg sha "$GITHUB_SHA" '.head_sha==$sha and .head_branch=="master" and .run_attempt==1 and .event=="workflow_dispatch" and .status=="completed" and .conclusion=="success" and .path==".github/workflows/visionworkshop-p5-stable.yml"' "$RUNNER_TEMP/stage-run.json" >/dev/null
+          stage_sha="$(jq -er --arg repo "$GITHUB_REPOSITORY" 'select(.repository.full_name==$repo and .head_repository.full_name==$repo and .head_branch=="master" and .run_attempt==1 and .event=="workflow_dispatch" and .status=="completed" and .conclusion=="success" and .path==".github/workflows/visionworkshop-p5-stable.yml") | .head_sha' "$RUNNER_TEMP/stage-run.json")"
+          [[ "$stage_sha" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          if [[ "$stage_sha" != "$GITHUB_SHA" ]]; then
+            # Only the already-sealed r1 may use its direct, workflow-only runner-fix successor.
+            [[ "$stage_sha" == bf5431286e46e03e61603572c9d84ce6a202cbe3 && "$STAGE_RUN_ID" == 48709609671 && "$RELEASE_ID" == 477665702 ]]
+            [[ "$(git show -s --format=%P "$GITHUB_SHA")" == "$stage_sha" ]]
+            [[ "$(git diff --no-renames --name-status "$stage_sha" "$GITHUB_SHA")" == $'M\t.github/workflows/visionworkshop-p5-stable.yml' ]]
+          fi
+          git -c advice.detachedHead=false checkout --detach "$stage_sha"
+          [[ "$(git rev-parse HEAD)" == "$stage_sha" && -z "$(git status --porcelain)" ]]
           gh run download "$STAGE_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "p5-sealed-receipt-$STAGE_RUN_ID" --dir "$RUNNER_TEMP/p5-receipt"
           receipt="$RUNNER_TEMP/p5-receipt/sealed-receipt.json"
           [[ -f "$receipt" && ! -L "$receipt" && "$(find "$RUNNER_TEMP/p5-receipt" -mindepth 1 | wc -l)" -eq 1 ]]
           printf '%s  %s\n' "$RECEIPT_SHA" "$receipt" | sha256sum -c -
-          jq -e --arg a "$PRODUCT_SHA" --arg b "$GITHUB_SHA" --arg tag "$RELEASE_TAG" --arg repo "$RELEASE_REPO" --argjson rid "$RELEASE_ID" '.repository==$repo and .tag==$tag and .release_id==$rid and .source.app_sha==$a and .source.packager_sha==$b' "$receipt" >/dev/null
+          jq -e --arg a "$PRODUCT_SHA" --arg b "$stage_sha" --arg tag "$RELEASE_TAG" --arg repo "$RELEASE_REPO" --argjson rid "$RELEASE_ID" '.repository==$repo and .tag==$tag and .release_id==$rid and .source.app_sha==$a and .source.packager_sha==$b' "$receipt" >/dev/null
       - name: Install the publisher's pinned lightweight dependencies only
         run: python -m pip --disable-pip-version-check install Pillow==12.0.0 PyYAML==6.0.3
       - name: Publish only that unchanged Draft and read actual public assets (no re-upload)
