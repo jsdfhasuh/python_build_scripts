@@ -1,0 +1,210 @@
+name: VisionWorkshop Protocol 5 Stable
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Stage and seal one Draft, or publish the exact independently reviewed Draft
+        type: choice
+        options: [stage, publish-reviewed]
+        required: true
+      app_sha:
+        description: Exact reviewed private product main commit (40 hex)
+        type: string
+        required: true
+      stage_run_id:
+        description: Publish only - successful first-attempt stage run from this exact workflow and builder
+        type: string
+      release_id:
+        description: Publish only - GitHub Draft release ID reviewed by the field tester
+        type: string
+      receipt_sha256:
+        description: Publish only - independently reviewed SHA-256 of the sealed receipt
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: visionworkshop-p5-stable-release
+  cancel-in-progress: false
+
+env:
+  PRODUCT_REPO: jsdfhasuh/emo-vision-train
+  RELEASE_REPO: jsdfhasuh/emo-vision-train-release
+  PRODUCT_SHA: ${{ inputs.app_sha }}
+  RELEASE_TAG: v1.1.0-r1
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONNOUSERSITE: '1'
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  stage:
+    if: github.repository == 'jsdfhasuh/python_build_scripts' && github.ref == 'refs/heads/master' && inputs.operation == 'stage'
+    runs-on: windows-latest
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Verify reviewed inputs and both merged revisions before allocating a build
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+          REQUEST_RUN: ${{ inputs.stage_run_id }}
+          REQUEST_RELEASE: ${{ inputs.release_id }}
+          REQUEST_DIGEST: ${{ inputs.receipt_sha256 }}
+        run: |
+          if ($env:GITHUB_RUN_ATTEMPT -ne '1' -or $env:REQUEST_RUN -or $env:REQUEST_RELEASE -or $env:REQUEST_DIGEST) { throw 'Stage is first attempt only and accepts no prior release.' }
+          if ($env:PRODUCT_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$') { throw 'Exact Git commits required.' }
+          $master = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha
+          if ($LASTEXITCODE -or $master -cne $env:GITHUB_SHA) { throw 'Builder is not the merged master.' }
+          $main = gh api "repos/$env:PRODUCT_REPO/git/ref/heads/main" --jq .object.sha
+          if ($LASTEXITCODE -or $main -cne $env:PRODUCT_SHA) { throw 'Product is not the requested merged main.' }
+      - name: Refuse an existing matching Release, including Drafts
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+        run: |
+          $rows = @(gh api --paginate "repos/$env:RELEASE_REPO/releases?per_page=100" --jq '.[].tag_name')
+          if ($LASTEXITCODE -or $rows -ccontains $env:RELEASE_TAG) { throw 'Release state unknown or tag already occupied; inspect it, do not restage.' }
+      - name: Check out merged builder at this exact run SHA
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: packager
+          persist-credentials: false
+      - name: Check out only the requested product and fixed vendors
+        uses: actions/checkout@v7
+        with:
+          repository: jsdfhasuh/emo-vision-train
+          ref: ${{ inputs.app_sha }}
+          submodules: recursive
+          lfs: true
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12.10'
+      - name: Verify version and use separate compiler and runtime environments
+        run: |
+          $ver = python -I -S -B -c "import ast,pathlib; t=ast.parse(pathlib.Path('source/app_version.py').read_text(encoding='utf-8')); a=[ast.literal_eval(v.value) for v in t.body if isinstance(v,ast.Assign) and any(isinstance(n,ast.Name) and n.id=='APP_VERSION' for n in v.targets)]; assert a==['1.1.0']; print(a[0])"
+          if ($LASTEXITCODE -or $ver -ne '1.1.0') { throw 'Wrong product version.' }
+          $packager = git -C packager rev-parse HEAD
+          if ($LASTEXITCODE -or $packager -cne $env:GITHUB_SHA) { throw 'Wrong builder.' }
+          $app = git -C source rev-parse HEAD
+          if ($LASTEXITCODE -or $app -cne $env:PRODUCT_SHA) { throw 'Wrong product.' }
+          python -I -c "import sys; assert sys.version_info[:3]==(3,12,10)"
+          if ($LASTEXITCODE) { throw 'Wrong build ABI.' }
+          New-Item -ItemType Directory reports | Out-Null
+          $compiler = Join-Path $env:RUNNER_TEMP vw-p5-compiler
+          $runtime = Join-Path $env:RUNNER_TEMP vw-p5-runtime
+          python -m venv $compiler
+          if ($LASTEXITCODE) { throw 'Compiler environment failed.' }
+          python -m venv $runtime
+          if ($LASTEXITCODE) { throw 'Runtime environment failed.' }
+          "BUILD_PYTHON=$compiler/Scripts/python.exe" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "RUNTIME_PYTHON=$runtime/Scripts/python.exe" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          Get-PSDrive -PSProvider FileSystem | Select-Object Name,Free,Used | Format-Table
+      - name: Prepare the existing pinned compiler and modular dependency inputs
+        env:
+          SOURCE_DATE_EPOCH: '946684800'
+        run: |
+          & $env:BUILD_PYTHON -m pip --disable-pip-version-check install pyinstaller==6.18.0 pyinstaller-hooks-contrib==2026.0 Pillow==12.0.0 PyYAML==6.0.3 pytest==8.4.2 requests==2.32.5 numpy==2.0.2 pefile==2024.8.26 --report reports/compiler-install.json
+          if ($LASTEXITCODE) { throw 'Compiler preparation failed.' }
+          & $env:BUILD_PYTHON packager/scripts/build_vision_train_modular.py prepare --output modular-input
+          if ($LASTEXITCODE) { throw 'Fixed module recipe failed.' }
+          & $env:RUNTIME_PYTHON -m pip --disable-pip-version-check install -c modular-input/constraints.txt -r modular-input/requirements.txt --extra-index-url https://download.pytorch.org/whl/cu128 --report reports/runtime-install.json
+          if ($LASTEXITCODE) { throw 'Runtime dependency preparation failed.' }
+          & $env:RUNTIME_PYTHON -m pip --disable-pip-version-check install --force-reinstall --no-deps onnxruntime-gpu==1.23.2 opencv-contrib-python-headless==4.11.0.86 --report reports/provider-install.json
+          if ($LASTEXITCODE) { throw 'Provider preparation failed.' }
+          & $env:RUNTIME_PYTHON -m pip check
+          if ($LASTEXITCODE) { throw 'Runtime dependency conflict.' }
+          & $env:BUILD_PYTHON -m pip download --only-binary=:all: --no-deps zstandard==0.25.0 -d reports/wheel
+          if ($LASTEXITCODE) { throw 'Pinned zstandard wheel unavailable.' }
+          $wheel = Get-Item 'reports/wheel/zstandard-0.25.0-cp312-cp312-win_amd64.whl'
+          if ((Get-FileHash $wheel.FullName).Hash -ine 'ffef5a74088f1e09947aecf91011136665152e0b4b359c42be3373897fb39b01') { throw 'zstandard wheel differs.' }
+          & $env:BUILD_PYTHON -m pip install --no-deps $wheel.FullName
+          if ($LASTEXITCODE) { throw 'Cannot install verified archive writer.' }
+          "P5_WHEEL=$($wheel.FullName)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Prepare existing official CRT and model/static materials
+        run: |
+          & $env:BUILD_PYTHON packager/scripts/build_vision_train_modular.py crt --source-root source --output modular-crt *> reports/crt.log
+          if ($LASTEXITCODE) { throw 'CRT preparation failed.' }
+          & $env:BUILD_PYTHON packager/scripts/build_vision_train_modular.py assets --source-root source --assets-root modular-assets --output reports/resource-preparation.json *> reports/resources.log
+          if ($LASTEXITCODE) { throw 'Resource preparation failed.' }
+      - name: Build Stable r1 with the official P5 builder (not the P4 workflow)
+        run: |
+          $id = "1.1.0+stable.r1.$($env:PRODUCT_SHA.Substring(0,12))"
+          & $env:BUILD_PYTHON packager/scripts/build_vision_train_modular.py build-sbs --source-root source --build-python $env:BUILD_PYTHON --runtime-python $env:RUNTIME_PYTHON --assets-root modular-assets --crt-root modular-crt --install-report reports/runtime-install.json --install-report reports/provider-install.json --torch-install-report reports/runtime-install.json --core-version 1.1.0 --release-revision 1 --channel stable --build-id $id --zstandard-wheel $env:P5_WHEEL --expect-app-sha $env:PRODUCT_SHA --expect-packager-sha $env:GITHUB_SHA --release-notes packager/docs/visionworkshop-1.1.0-stable.md --output candidate *> reports/build.log
+          if ($LASTEXITCODE) { throw 'Real P5 frozen build failed. No release was requested.' }
+          $d = Get-Content candidate/reports/sbs-build-summary.json -Raw -Encoding utf8 | ConvertFrom-Json
+          if ($d.status -cne 'BUILT' -or $d.source.app_sha -cne $env:PRODUCT_SHA -or $d.source.packager_sha -cne $env:GITHUB_SHA -or $d.release.channel -cne 'stable' -or $d.release.core_version -cne '1.1.0' -or $d.release.release_revision -ne 1 -or $d.published) { throw 'Official product identity differs.' }
+          $d | Select-Object status,source,release,module_count,local_reused_compressed_bytes,release_manifest_sha256 | ConvertTo-Json -Depth 4
+      - name: Package the tracked downloader; validate complete immutable candidate locally
+        run: |
+          Push-Location packager
+          & $env:BUILD_PYTHON -c "from pathlib import Path; from scripts.prepare_visionworkshop_modular_release import package_downloader; package_downloader(Path('../VisionWorkshop-Downloader.zip'))"
+          if ($LASTEXITCODE) { throw 'Independent downloader packaging failed.' }
+          Pop-Location
+          & $env:BUILD_PYTHON packager/scripts/publish_visionworkshop.py p5-release --candidate candidate --downloader VisionWorkshop-Downloader.zip --tag $env:RELEASE_TAG --write-pin reports/approved-inputs.json
+          if ($LASTEXITCODE) { throw 'Candidate input preflight failed.' }
+      - name: Bind real asset IDs and stop at one verified non-public Draft
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+        run: |
+          & $env:BUILD_PYTHON packager/scripts/publish_visionworkshop.py p5-release --candidate candidate --downloader VisionWorkshop-Downloader.zip --tag $env:RELEASE_TAG --stage-draft --approved-pin reports/approved-inputs.json --output sealed
+          if ($LASTEXITCODE) { throw 'Staging failed or outcome is unknown. Inspect the existing release; do not retry.' }
+          $r = Get-Content sealed/sealed-receipt.json -Raw | ConvertFrom-Json
+          if ($r.repository -cne $env:RELEASE_REPO -or $r.tag -cne $env:RELEASE_TAG -or $r.release_id -le 0) { throw 'Invalid sealed receipt.' }
+          "Sealed Draft ID: $($r.release_id); receipt SHA-256: $((Get-FileHash sealed/sealed-receipt.json).Hash.ToLowerInvariant())" >> $env:GITHUB_STEP_SUMMARY
+          'Await real Windows installation and independent review before the separate publish dispatch.' >> $env:GITHUB_STEP_SUMMARY
+      - name: Keep only the small non-secret gate receipt, never source, build tree, media or logs
+        uses: actions/upload-artifact@v4
+        with:
+          name: p5-sealed-receipt-${{ github.run_id }}
+          path: sealed/sealed-receipt.json
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    if: github.repository == 'jsdfhasuh/python_build_scripts' && github.ref == 'refs/heads/master' && inputs.operation == 'publish-reviewed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Check out exactly the same reviewed publisher (no product checkout)
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12.10'
+      - name: Validate prior successful stage and reviewer inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGE_RUN_ID: ${{ inputs.stage_run_id }}
+          RELEASE_ID: ${{ inputs.release_id }}
+          RECEIPT_SHA: ${{ inputs.receipt_sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$STAGE_RUN_ID" =~ ^[1-9][0-9]*$ && "$RELEASE_ID" =~ ^[1-9][0-9]*$ && "$PRODUCT_SHA" =~ ^[0-9a-f]{40}$ && "$RECEIPT_SHA" =~ ^[0-9a-f]{64}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STAGE_RUN_ID" > "$RUNNER_TEMP/stage-run.json"
+          jq -e --arg sha "$GITHUB_SHA" '.head_sha==$sha and .head_branch=="master" and .run_attempt==1 and .event=="workflow_dispatch" and .status=="completed" and .conclusion=="success" and .path==".github/workflows/visionworkshop-p5-stable.yml"' "$RUNNER_TEMP/stage-run.json" >/dev/null
+          gh run download "$STAGE_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "p5-sealed-receipt-$STAGE_RUN_ID" --dir "$RUNNER_TEMP/p5-receipt"
+          receipt="$RUNNER_TEMP/p5-receipt/sealed-receipt.json"
+          [[ -f "$receipt" && ! -L "$receipt" && "$(find "$RUNNER_TEMP/p5-receipt" -mindepth 1 | wc -l)" -eq 1 ]]
+          printf '%s  %s\n' "$RECEIPT_SHA" "$receipt" | sha256sum -c -
+          jq -e --arg a "$PRODUCT_SHA" --arg b "$GITHUB_SHA" --arg tag "$RELEASE_TAG" --arg repo "$RELEASE_REPO" --argjson rid "$RELEASE_ID" '.repository==$repo and .tag==$tag and .release_id==$rid and .source.app_sha==$a and .source.packager_sha==$b' "$receipt" >/dev/null
+      - name: Install the publisher's pinned lightweight dependencies only
+        run: python -m pip --disable-pip-version-check install Pillow==12.0.0 PyYAML==6.0.3
+      - name: Publish only that unchanged Draft and read actual public assets (no re-upload)
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+          RELEASE_ID: ${{ inputs.release_id }}
+          RECEIPT_SHA: ${{ inputs.receipt_sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/publish_visionworkshop.py p5-release --tag "$RELEASE_TAG" --publish-reviewed-draft "$RELEASE_ID" --sealed-receipt "$RUNNER_TEMP/p5-receipt/sealed-receipt.json" --receipt-sha256 "$RECEIPT_SHA"

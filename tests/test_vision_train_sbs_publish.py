@@ -72,7 +72,11 @@ class Repository:
       raise AssertionError('overwrite')
     return self.put(rid,path.name,path.read_bytes())
 
-  def publish(self,rid):
+  def draftAsset(self,aid):
+    return next(body for files in self.files.values() for a,body in files.values() if a['id']==aid)
+
+  def publish(self,rid, *, makeLatest=False):
+    self.madeLatest=makeLatest
     self.events.append('publish')
     self.rows[rid]['draft'] = False
     return self.byId(rid)
@@ -156,6 +160,82 @@ class ReleaseCases(unittest.TestCase):
     if missing:
       del self.repo.files[ref['id']][m['name']]
     return ref['id'],old['id']
+
+  def stageStable(self):
+    self.tag='v1.1.0-r1'; self.doc['channel']='stable'
+    out=self.path/'out'
+    result=pub.releaseCandidate(self.root,self.tag,self.downloader,out,self.history,self.pin(),self.repo,
+                               validate=self.validate,rebind=self.rebind,stageOnly=True)
+    sealed=json.loads((out/'sealed-receipt.json').read_bytes())
+    self.assertEqual(pub.digestJson(sealed),result['receipt_sha256'])
+    self.assertFalse(result['published']); self.assertEqual(sealed['source'],self.ids)
+    self.assertFalse('publish' in self.repo.events or 'public' in self.repo.events)
+    return result['release_id'],sealed,result['receipt_sha256']
+
+  def test_sealed_stable_waits_for_review_and_publishes_same_id_exactly_once(self):
+    rid,receipt,digest=self.stageStable()
+    before=(self.repo.events.count('create'),self.repo.events.count('upload'))
+    self.assertTrue(pub.publishReviewedDraft(rid,self.tag,receipt,digest,self.repo)['published'])
+    self.assertEqual(before,(self.repo.events.count('create'),self.repo.events.count('upload')))
+    self.assertEqual(self.repo.events.count('publish'),1)
+    self.assertTrue(self.repo.madeLatest)
+    with self.assertRaisesRegex(BuildConfigError,'state changed'):
+      pub.publishReviewedDraft(rid,self.tag,receipt,digest,self.repo)
+    self.assertEqual(self.repo.events.count('publish'),1)
+
+  def test_reviewed_stage_rejects_wrong_id_or_modified_receipt(self):
+    rid,receipt,digest=self.stageStable()
+    with self.assertRaisesRegex(BuildConfigError,'Wrong sealed draft'):
+      pub.publishReviewedDraft(rid+1,self.tag,receipt,digest,self.repo)
+    wrong=copy.deepcopy(receipt); wrong['source']['app_sha']='f'*40
+    with self.assertRaisesRegex(BuildConfigError,'receipt SHA-256'):
+      pub.publishReviewedDraft(rid,self.tag,wrong,digest,self.repo)
+    self.assertNotIn('publish',self.repo.events)
+
+  def test_reviewed_stage_rejects_same_bytes_replacement_or_addition(self):
+    rid,receipt,digest=self.stageStable()
+    a=self.repo.files[rid][pub.DOWNLOADER][0]; old=a['id']; a['id']+=2000
+    with self.assertRaisesRegex(BuildConfigError,'membership or identity changed'):
+      pub.publishReviewedDraft(rid,self.tag,receipt,digest,self.repo)
+    a['id']=old; self.repo.put(rid,'unexpected.zip',b'extra')
+    with self.assertRaisesRegex(BuildConfigError,'membership or identity changed'):
+      pub.publishReviewedDraft(rid,self.tag,receipt,digest,self.repo)
+    self.assertNotIn('publish',self.repo.events)
+
+  def test_reviewed_stage_rejects_changed_body_or_manifest_bytes(self):
+    rid,receipt,digest=self.stageStable();rel=self.repo.rows[rid]; orig=rel['body']
+    rel['body']='external'
+    with self.assertRaisesRegex(BuildConfigError,'membership or identity changed'):
+      pub.publishReviewedDraft(rid,self.tag,receipt,digest,self.repo)
+    rel['body']=orig
+    m,_=self.repo.files[rid][pub.MANIFEST]
+    self.repo.files[rid][pub.MANIFEST]=(m,b'x'*m['size'])
+    with self.assertRaisesRegex(BuildConfigError,'manifest bytes changed'):
+      pub.publishReviewedDraft(rid,self.tag,receipt,digest,self.repo)
+    self.assertNotIn('publish',self.repo.events)
+
+  def test_reviewed_stage_stops_on_competing_draft_before_publish(self):
+    rid,receipt,digest=self.stageStable();self.repo.create(self.tag,'other')
+    with self.assertRaisesRegex(BuildConfigError,'Competing release'):
+      pub.publishReviewedDraft(rid,self.tag,receipt,digest,self.repo)
+    self.assertNotIn('publish',self.repo.events)
+
+  def test_reviewed_stage_rechecks_reused_asset_and_refuses_unknown_publish_retry(self):
+    old,_=self.historical(); self.doc['release_revision']=1
+    rid,receipt,digest=self.stageStable()
+    row=self.repo.files[old]['yolo.tar.zst'][0]; size=row['size']; row['size']+=1
+    with self.assertRaisesRegex(BuildConfigError,'origin changed'):
+      pub.publishReviewedDraft(rid,self.tag,receipt,digest,self.repo)
+    self.assertNotIn('publish',self.repo.events);row['size']=size
+    original=self.repo.publish
+    def uncertain(rid,*,makeLatest=False):
+      original(rid,makeLatest=makeLatest); raise TimeoutError('lost response')
+    self.repo.publish=uncertain
+    with self.assertRaisesRegex(BuildConfigError,'outcome may be unknown'):
+      pub.publishReviewedDraft(rid,self.tag,receipt,digest,self.repo)
+    with self.assertRaisesRegex(BuildConfigError,'state changed'):
+      pub.publishReviewedDraft(rid,self.tag,receipt,digest,self.repo)
+    self.assertEqual(self.repo.events.count('publish'),1)
 
   def test_sealed_order_visible_once_and_bytes(self):
     result=self.runPublish()

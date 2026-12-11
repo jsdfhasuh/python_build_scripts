@@ -53,9 +53,11 @@ CORE_HANDOFF_BINARY = 'native/core-upgrade-handoff.exe'
 # These are old entry programs/transaction runners, not common ABI, catalog, IO, or storage helpers.
 P5_RETIRED_ENTRIES = frozenset({'launcher.py','updater.py','updater_gui.py','update_runner.py',
                                 'update_recovery.py','core_update.py','core_update_transaction.py'})
-# These developer tools exercise only the retired in-place updater; keep them in P4 and in source.
+# Build/acceptance tools, not installed runtime or export payloads. P4 and source keep them.
 P5_RETIRED_SCRIPTS = frozenset({'capture_updater_states.py','verify_update_windows.py',
-                                'benchmark_update_candidate.py'})
+                                'benchmark_update_candidate.py','benchmark_labeling_interaction.py',
+                                'benchmark_labeling_responsiveness.py','benchmark_labeling_session.py',
+                                'prepare_desktop_weights.py','verify_kaggle_a3_live.py','verify_kaggle_a3_local.py'})
 
 
 def canonicalBytes(value: dict) -> bytes:

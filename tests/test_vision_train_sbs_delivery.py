@@ -253,8 +253,11 @@ class SealedCandidateTests(unittest.TestCase):
       for n in common|P5_RETIRED_ENTRIES:
         (source/n).write_bytes(b'# source fixture')
       old_tools={'scripts/capture_updater_states.py','scripts/verify_update_windows.py',
-                 'scripts/benchmark_update_candidate.py'}
+                 'scripts/benchmark_update_candidate.py','scripts/benchmark_labeling_interaction.py',
+                 'scripts/benchmark_labeling_responsiveness.py','scripts/benchmark_labeling_session.py',
+                 'scripts/prepare_desktop_weights.py','scripts/verify_kaggle_a3_live.py','scripts/verify_kaggle_a3_local.py'}
       kept_tools={'scripts/patchcore_pt_worker.py','scripts/verify_runtime_startup.py',
+                  'scripts/run_dinov2_cloud.py','scripts/dinov2_onnx_worker.py',
                   'scripts/nested/verify_update_windows.py','ui/verify_update_windows.py'}
       for name in sorted(old_tools|kept_tools):
         path=source/name
