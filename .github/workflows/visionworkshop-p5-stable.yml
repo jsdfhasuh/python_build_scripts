@@ -129,7 +129,7 @@ jobs:
           "P5_WHEEL=$($wheel.FullName)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
       - name: Prepare existing official CRT and model/static materials
         run: |
-          & $env:BUILD_PYTHON packager/scripts/build_vision_train_modular.py crt --source-root source --output modular-crt *> reports/crt.log
+          & $env:BUILD_PYTHON packager/scripts/build_vision_train_modular.py crt --source-root source --output modular-crt --crt-license-fallback source/build-inputs/windows-crt/Visual-C-V14-License-Redistributable_and_Runtime_ENU.docx *> reports/crt.log
           if ($LASTEXITCODE) { throw 'CRT preparation failed.' }
           & $env:BUILD_PYTHON packager/scripts/build_vision_train_modular.py assets --source-root source --assets-root modular-assets --output reports/resource-preparation.json *> reports/resources.log
           if ($LASTEXITCODE) { throw 'Resource preparation failed.' }

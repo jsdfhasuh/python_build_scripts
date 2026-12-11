@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 from build_config import BuildConfigError
@@ -50,6 +51,22 @@ def downloadFile(path: Path, declared: dict) -> None:
         raise BuildConfigError('Official CRT download exceeds its exact expected size')
       target.write(chunk)
   verifyFile(path, declared)
+
+
+def prepareLicense(path: Path, declared: dict, fallback: Path | None = None) -> str:
+  # Never replace a changed official response: only a refused/missing URL may use a proven notice.
+  try:
+    downloadFile(path, declared)
+    return 'official_url'
+  except HTTPError as exc:
+    if fallback is None or exc.code not in (403, 404, 410):
+      raise
+  verifyFile(fallback, declared)
+  path.parent.mkdir(parents=True, exist_ok=True)
+  with fallback.open('rb') as source, path.open('xb') as target:
+    shutil.copyfileobj(source, target)
+  verifyFile(path, declared)
+  return 'byte_identical_pinned_notice'
 
 
 def inspectPe(path: Path) -> dict:
@@ -105,7 +122,7 @@ def missingImports(imports: list[dict], providers: dict) -> list[dict]:
   return missing
 
 
-def prepareRuntime(root: Path, profile: dict) -> dict:
+def prepareRuntime(root: Path, profile: dict, *, licenseFallback: Path | None = None) -> dict:
   if os.name != 'nt' or root.exists():
     raise BuildConfigError('Prepare the official CRT on Windows in a new directory')
   root.mkdir(parents=True)
@@ -142,7 +159,8 @@ def prepareRuntime(root: Path, profile: dict) -> dict:
       source = extracted / declared['cab_member']
       verifyFile(source, declared)
       shutil.copyfile(source, root / 'dlls' / name)
-    downloadFile(root / 'licenses' / profile['license']['filename'], profile['license'])
+    record['license_material'] = prepareLicense(root / 'licenses' / profile['license']['filename'],
+                                                profile['license'], licenseFallback)
     loader.writeReport(root / 'licenses/SOURCE.json', {'profile': profile, 'installer_executed': False})
     files = verifyPreparedRuntime(root, profile)
     providers = {name: files[name]['pe'] for name in profile['core_files']}

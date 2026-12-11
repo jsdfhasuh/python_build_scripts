@@ -212,7 +212,7 @@ def prepareCrt(args) -> dict:
   profile, _pins = loadProfile(args.profile)
   contract = loadContract(args.source_root.resolve())
   declaration = loadRuntimeProfile(ROOT / profile['crt_profile'], contract)
-  return prepareRuntime(args.output.resolve(), declaration)
+  return prepareRuntime(args.output.resolve(), declaration, licenseFallback=args.crt_license_fallback)
 
 
 def verifyPreparedCoreResource(path: Path, declaration: dict) -> None:
@@ -1045,6 +1045,7 @@ def parseArgs(argv=None):
   parser.add_argument('--install-report', type=Path, action='append', default=[])
   parser.add_argument('--torch-install-report', type=Path)
   parser.add_argument('--crt-root', type=Path)
+  parser.add_argument('--crt-license-fallback', type=Path, help='Optional byte-identical Microsoft notice, only if its official URL is unavailable')
   parser.add_argument('--reuse-root', type=Path,
                       help='Optional exact completed-run artifacts; absent means build every module ZIP')
   parser.add_argument('--core-admission-bootloader', nargs=2, metavar=('RUNW.EXE', 'SHA256'),
