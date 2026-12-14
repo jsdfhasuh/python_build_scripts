@@ -255,7 +255,7 @@ def finishCandidate(args, output: Path, reports: Path, core: Path, modules: Path
       used, differences = receipt, {}
       if prior.get('content_sha256')!=contentId:
         original=path.parent.parent/'reports/shipped-wheel-evidence'/(name+'.json')
-        used,differences=selectPrevious(receipt,original,prior,distributions)
+        used,differences=selectPrevious(receipt,original,prior,distributions,media=path.parent)
         if not differences:
           continue
       try:

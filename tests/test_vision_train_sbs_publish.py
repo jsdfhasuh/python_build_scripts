@@ -253,6 +253,65 @@ class ReleaseCases(unittest.TestCase):
     self.assertEqual(ext['release_notes'],self.doc['release_notes'])
     self.assertEqual(self.repo.files[rid][pub.MANIFEST][1],self.repo.files[rid][pub.OFFLINE][1])
 
+  def test_public_history_mirror_reaches_sealed_stable_draft_without_flat_copy(self):
+    from test_vision_train_sbs_delivery import sealedCandidate
+    from vision_train_sbs_build import bindPrevious
+    from vision_train_sbs_delivery import validateCandidate
+
+    root=self.path/'stable'
+    media=root/'media'
+    doc=sealedCandidate(root,channel='stable')
+    module=doc['modules']['demo.resource']
+    archive=copy.deepcopy(module['archive'])
+    part=archive['parts'][0]
+    previous=self.path/'previous'
+    previous.mkdir()
+    original=previous/part['name']
+    (media/part['name']).rename(original)
+    old=self.repo.create('v1.1.0-r1','previous')
+    self.repo.rows[old['id']]['draft']=False
+    part['source']=pub.source(old,self.repo.put(old['id'],part['name'],original.read_bytes()))
+    prior={'protocol_version':5,'core':{'archive':{'parts':[]}},'modules':{
+        'demo.resource':{**module,'archive':archive}}}
+    history=previous/pub.MANIFEST
+    history.write_bytes(pub.canonicalJson(prior))
+    module['archive']=bindPrevious(previous,archive,media)
+    self.assertFalse((media/part['name']).exists())
+    for name in (pub.MANIFEST,pub.OFFLINE):
+      (media/name).write_bytes(pub.canonicalJson(doc))
+    proof=root/'reports/sbs-build-summary.json'
+    summary=json.loads(proof.read_bytes())
+    summary['release_manifest_sha256']=sha((media/pub.MANIFEST).read_bytes())
+    proof.write_bytes(pub.canonicalJson(summary))
+    tag='v1.2.0-r1'
+    _,pin,_=pub.inputs(root,tag,self.downloader,[history],validate=validateCandidate)
+    self.assertEqual(pin['history_sha256'],[sha(history.read_bytes())])
+    out=self.path/'new-draft'
+    result=pub.releaseCandidate(root,tag,self.downloader,out,[history],pin,self.repo,
+                                validate=validateCandidate,stageOnly=True)
+    self.assertFalse(result['published'])
+    self.assertEqual(sha((out/'sealed-receipt.json').read_bytes()),result['receipt_sha256'])
+    self.assertNotIn(part['name'],self.repo.order)
+    sealed=json.loads((out/pub.MANIFEST).read_bytes())
+    now=sealed['modules']['demo.resource']['archive']['parts'][0]
+    self.assertEqual(now['source'],part['source'])
+    self.assertNotIn('publish',self.repo.events)
+
+  def test_mirror_fallback_uses_verified_local_part_and_rejects_other_paths_before_create(self):
+    self.historical(missing=True)
+    part=self.doc['modules']['resource.yolo']['archive']['parts'][0]
+    for bad in ('../yolo.tar.zst','materials/wrong/yolo.tar.zst'):
+      part['source']['path']=bad
+      with self.assertRaisesRegex(BuildConfigError,'Unvalidated local candidate'):
+        self.pin()
+    media=self.root/'media'
+    part['source']['path']='materials/'+part['sha256']+'/'+part['name']
+    local=media/part['source']['path']
+    local.parent.mkdir(parents=True)
+    (media/part['name']).rename(local)
+    result=self.runPublish()
+    self.assertEqual(self.repo.files[result['release_id']][part['name']][1],b'yolo')
+
   def test_history_id_reused_no_upload(self):
     rid,aid=self.historical()
     result=self.runPublish()

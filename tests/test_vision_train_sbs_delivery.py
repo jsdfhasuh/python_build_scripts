@@ -17,7 +17,7 @@ from vision_train_sbs_delivery import (ABI, ENTRY, expectedPair, initialBoot, re
 from vision_train_sbs_revision import buildRevision
 
 
-def sealedCandidate(path, *, installed=False):
+def sealedCandidate(path, *, installed=False, channel='preview'):
   root=Path(path); media=root/'media'; reports=root/'reports'; layout=root/'layout/VisionWorkshop'
   (reports/'shipped-wheel-evidence').mkdir(parents=True)
   core=layout/'versions/core-fixture'; core.mkdir(parents=True)
@@ -49,7 +49,7 @@ def sealedCandidate(path, *, installed=False):
                       'contract_sha256':light['contract_sha256']}
       shutil.copytree(base,layout/'modules'/name/'module-selected')
   source={'app_sha':'a'*40,'packager_sha':'b'*40}
-  build='fixture-1';release={'channel':'preview','core_version':'1.2.0','release_revision':1}
+  build='fixture-1';release={'channel':channel,'core_version':'1.2.0','release_revision':1}
   writeRecord(core/'core.json',{'protocol_version':5,'launcher_api':1,'state_format':1,'core_build_id':build,
       'version':'1.2.0','source':source,'python':ABI,'entrypoint':ENTRY,'dependency_lock_sha256':lock_sha,
       'catalog':catalog,'python_paths':['python'],'dll_dirs':[],'preload_dlls':[],

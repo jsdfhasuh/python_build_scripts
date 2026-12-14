@@ -40,16 +40,56 @@ def captureSource(moduleId: str, record: dict, files: list[dict], payload: Path,
           'contract_sha256': record['contract_sha256'], 'files': files, 'receipts': receipts}
 
 
+def publishedReceipt(media: Path, previous: dict, fresh: dict) -> dict | None:
+  '''Use the original public bytes only if they reproduce the pinned receipt exactly.'''
+  import tarfile
+  import zstandard
+  from vision_train_sbs_archive import BLOCK
+  from vision_train_sbs_delivery import _Parts, verifyMaterial
+
+  archive = previous['archive']
+  if not fresh['receipts'] or not all(p['source']['kind'] == 'github' for p in archive['parts']):
+    return None
+  try:
+    paths = verifyMaterial(media, archive)
+  except FileNotFoundError:
+    return None
+  receipts, files = {}, None
+  # Wheel metadata is only a candidate: the old digest must also bind every URL and wheel SHA.
+  with _Parts(paths) as fd, zstandard.ZstdDecompressor().stream_reader(fd, closefd=False) as stream:
+    with tarfile.open(fileobj=stream, mode='r|', bufsize=BLOCK) as tar:
+      for item in tar:
+        path = item.name.removeprefix('payload/')
+        if item.name != 'module-files.json' and not (
+            item.name.startswith('payload/') and path in fresh['receipts']):
+          continue
+        if not item.isreg() or item.sparse or not 0 < item.size <= 64 * 1024**2:
+          raise BuildConfigError('Invalid P5 archive evidence member')
+        with tar.extractfile(item) as source:
+          data = source.read()
+        if item.name == 'module-files.json':
+          files = json.loads(data)
+        else:
+          receipts[path] = {**fresh['receipts'][path], 'raw': base64.b64encode(data).decode('ascii')}
+  old = {**fresh, 'content_sha256': previous['content_sha256'], 'files': files, 'receipts': receipts}
+  return old if digestJson(old) == previous['ownership_receipt_sha256'] else None
+
+
 def selectPrevious(fresh: dict, previousPath: Path, previous: dict,
-                   distributions: dict) -> tuple[dict, dict]:
+                   distributions: dict, *, media: Path | None = None) -> tuple[dict, dict]:
   """Use a WHOLE prior archive only when every difference is an evidenced installer receipt."""
-  if (not previousPath.is_file() or previous.get('contract_sha256') != fresh['contract_sha256']
+  if (previous.get('contract_sha256') != fresh['contract_sha256']
       or 'ownership_receipt_sha256' not in previous):
     return fresh, {}
-  raw = previousPath.read_bytes()
-  if hashlib.sha256(raw).hexdigest() != previous['ownership_receipt_sha256']:
-    raise BuildConfigError('Historical wheel ownership receipt has changed')
-  old = json.loads(raw)
+  if previousPath.is_file():
+    raw = previousPath.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != previous['ownership_receipt_sha256']:
+      raise BuildConfigError('Historical wheel ownership receipt has changed')
+    old = json.loads(raw)
+  else:
+    old = publishedReceipt(media, previous, fresh) if media else None
+    if old is None:
+      return fresh, {}
   if (old['module_id'] != fresh['module_id'] or old['contract_sha256'] != fresh['contract_sha256']
       or digestJson(old['files']) != old['content_sha256']
       or old['content_sha256'] != previous['content_sha256']):

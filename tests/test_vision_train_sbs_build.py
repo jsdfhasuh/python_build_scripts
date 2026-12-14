@@ -105,6 +105,10 @@ class SbsBuildTests(unittest.TestCase):
                                files, payload, dist, lock)
         return raw, dist, source
       oldRaw, _, old = make('a')
+      writeRecord(base/'module-files.json',old['files'])
+      material=packageMaterial(base,base/'media','runtime.x.tar.zst',files=fileRows(base))
+      material['parts'][0]['source']={'kind':'github','repository':'jsdfhasuh/emo-vision-train-release',
+                                     'release_id':100,'tag':'v1.1.0-r1','asset_id':101}
       oldPath = base / 'provenance.json'
       writeRecord(oldPath, old)
       prior = {k:old[k] for k in ('content_sha256','contract_sha256')}
@@ -119,6 +123,14 @@ class SbsBuildTests(unittest.TestCase):
       foreign = json.loads(canonicalJson(fresh))
       foreign['receipts']['site-packages/example-1.dist-info/RECORD']['wheel_sha256'] = '2'*64
       self.assertEqual(selectPrevious(foreign, oldPath, prior, dist), (foreign, {}))
+      # A public P5 release includes original shards and a receipt hash, not a receipt artifact.
+      public={**prior,'archive':material}
+      missing=base/'not-published.json'
+      recovered=selectPrevious(fresh,missing,public,dist,media=base/'media')
+      self.assertEqual(recovered,(selected,diffs))
+      self.assertEqual(selectPrevious(foreign,missing,public,dist,media=base/'media'),(foreign,{}))
+      self.assertEqual(selectPrevious(fresh,missing,public,dist,media=base/'empty'),(fresh,{}))
+      self.assertEqual(path.read_bytes(),newRaw)
 
   def testArchiveIsDeterministicAndShardsAreOneRealFrame(self):
     import io

@@ -16,7 +16,7 @@ on:
         description: Publish only - successful first-attempt stage run from this exact workflow and builder
         type: string
       release_id:
-        description: Publish only - GitHub Draft release ID reviewed by the field tester
+        description: Publish only - Independently reviewed GitHub Draft release ID
         type: string
       receipt_sha256:
         description: Publish only - independently reviewed SHA-256 of the sealed receipt
@@ -33,7 +33,8 @@ env:
   PRODUCT_REPO: jsdfhasuh/emo-vision-train
   RELEASE_REPO: jsdfhasuh/emo-vision-train-release
   PRODUCT_SHA: ${{ inputs.app_sha }}
-  RELEASE_TAG: v1.1.0-r1
+  RELEASE_TAG: v1.1.1-r1
+  P5_HISTORY: history/media/release-manifest.json
   PYTHONDONTWRITEBYTECODE: '1'
   PYTHONNOUSERSITE: '1'
   PYTHONUTF8: '1'
@@ -88,8 +89,8 @@ jobs:
           python-version: '3.12.10'
       - name: Verify version and use separate compiler and runtime environments
         run: |
-          $ver = python -I -S -B -c "import ast,pathlib; t=ast.parse(pathlib.Path('source/app_version.py').read_text(encoding='utf-8')); a=[ast.literal_eval(v.value) for v in t.body if isinstance(v,ast.Assign) and any(isinstance(n,ast.Name) and n.id=='APP_VERSION' for n in v.targets)]; assert a==['1.1.0']; print(a[0])"
-          if ($LASTEXITCODE -or $ver -ne '1.1.0') { throw 'Wrong product version.' }
+          $ver = python -I -S -B -c "import ast,pathlib; t=ast.parse(pathlib.Path('source/app_version.py').read_text(encoding='utf-8')); a=[ast.literal_eval(v.value) for v in t.body if isinstance(v,ast.Assign) and any(isinstance(n,ast.Name) and n.id=='APP_VERSION' for n in v.targets)]; assert a==['1.1.1']; print(a[0])"
+          if ($LASTEXITCODE -or $ver -ne '1.1.1') { throw 'Wrong product version.' }
           $packager = git -C packager rev-parse HEAD
           if ($LASTEXITCODE -or $packager -cne $env:GITHUB_SHA) { throw 'Wrong builder.' }
           $app = git -C source rev-parse HEAD
@@ -133,32 +134,59 @@ jobs:
           if ($LASTEXITCODE) { throw 'CRT preparation failed.' }
           & $env:BUILD_PYTHON packager/scripts/build_vision_train_modular.py assets --source-root source --assets-root modular-assets --output reports/resource-preparation.json *> reports/resources.log
           if ($LASTEXITCODE) { throw 'Resource preparation failed.' }
+      - name: Verify and mirror the immutable public P5 module inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $old = gh api "repos/$env:RELEASE_REPO/releases/477665702" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $old.id -ne 477665702 -or $old.tag_name -cne 'v1.1.0-r1' -or $old.draft -or $old.prerelease) { throw 'Historical Stable identity differs.' }
+          $assets = @{}
+          foreach ($asset in $old.assets) { $assets.Add([string]$asset.id, $asset) }
+          $mirror = New-Item -ItemType Directory -Path history/media
+          function Get-Original($assetId, $name, $size, $sha) {
+            $a = $assets[[string]$assetId]
+            if (!$a -or $a.name -cne $name -or $a.size -ne $size -or $a.digest -cne "sha256:$sha" -or $a.state -cne 'uploaded') { throw "Historical asset mismatch: $name" }
+            $target = Join-Path $mirror.FullName $name
+            curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --output $target "https://github.com/$env:RELEASE_REPO/releases/download/v1.1.0-r1/$name"
+            if ($LASTEXITCODE -or (Get-Item $target).Length -ne $size -or (Get-FileHash $target).Hash -ine $sha) { throw "Historical bytes differ: $name" }
+          }
+          Get-Original 863678082 'release-manifest.json' 13374 'bef9e1d96d2ac47f3921dccc6dc5fdc12ee5cb50cba0ef7840512f6d813b6927'
+          $manifest = Get-Content $env:P5_HISTORY -Raw -Encoding utf8 | ConvertFrom-Json
+          foreach ($module in $manifest.modules.PSObject.Properties.Value) {
+            foreach ($part in $module.archive.parts) {
+              $s = $part.source
+              if ($s.kind -cne 'github' -or $s.repository -cne $env:RELEASE_REPO -or $s.tag -cne $old.tag_name -or $s.release_id -ne $old.id) { throw "Foreign P5 material: $($part.name)" }
+              Get-Original $s.asset_id $part.name $part.size $part.sha256
+            }
+          }
+
       - name: Build Stable r1 with the official P5 builder (not the P4 workflow)
         run: |
-          $id = "1.1.0+stable.r1.$($env:PRODUCT_SHA.Substring(0,12))"
-          & $env:BUILD_PYTHON packager/scripts/build_vision_train_modular.py build-sbs --source-root source --build-python $env:BUILD_PYTHON --runtime-python $env:RUNTIME_PYTHON --assets-root modular-assets --crt-root modular-crt --install-report reports/runtime-install.json --install-report reports/provider-install.json --torch-install-report reports/runtime-install.json --core-version 1.1.0 --release-revision 1 --channel stable --build-id $id --zstandard-wheel $env:P5_WHEEL --expect-app-sha $env:PRODUCT_SHA --expect-packager-sha $env:GITHUB_SHA --release-notes packager/docs/visionworkshop-1.1.0-stable.md --output candidate *> reports/build.log
+          $id = "1.1.1+stable.r1.$($env:PRODUCT_SHA.Substring(0,12))"
+          & $env:BUILD_PYTHON packager/scripts/build_vision_train_modular.py build-sbs --source-root source --build-python $env:BUILD_PYTHON --runtime-python $env:RUNTIME_PYTHON --assets-root modular-assets --crt-root modular-crt --install-report reports/runtime-install.json --install-report reports/provider-install.json --torch-install-report reports/runtime-install.json --core-version 1.1.1 --release-revision 1 --channel stable --build-id $id --zstandard-wheel $env:P5_WHEEL --expect-app-sha $env:PRODUCT_SHA --expect-packager-sha $env:GITHUB_SHA --release-notes packager/docs/visionworkshop-1.1.1-stable.md --previous-media $env:P5_HISTORY --output candidate *> reports/build.log
           if ($LASTEXITCODE) { throw 'Real P5 frozen build failed. No release was requested.' }
           $d = Get-Content candidate/reports/sbs-build-summary.json -Raw -Encoding utf8 | ConvertFrom-Json
-          if ($d.status -cne 'BUILT' -or $d.source.app_sha -cne $env:PRODUCT_SHA -or $d.source.packager_sha -cne $env:GITHUB_SHA -or $d.release.channel -cne 'stable' -or $d.release.core_version -cne '1.1.0' -or $d.release.release_revision -ne 1 -or $d.published) { throw 'Official product identity differs.' }
-          $d | Select-Object status,source,release,module_count,local_reused_compressed_bytes,release_manifest_sha256 | ConvertTo-Json -Depth 4
+          if ($d.status -cne 'BUILT' -or $d.source.app_sha -cne $env:PRODUCT_SHA -or $d.source.packager_sha -cne $env:GITHUB_SHA -or $d.release.channel -cne 'stable' -or $d.release.core_version -cne '1.1.1' -or $d.release.release_revision -ne 1 -or $d.published) { throw 'Official product identity differs.' }
+          $d | Select-Object status,source,release,module_count,reused_module_archives,local_reused_compressed_bytes,release_manifest_sha256 | ConvertTo-Json -Depth 4
+          "Verified original RECORD selections: $(@($d.verified_original_RECORD_selections.PSObject.Properties.Name) -join ', ')"
       - name: Package the tracked downloader; validate complete immutable candidate locally
         run: |
           Push-Location packager
           & $env:BUILD_PYTHON -c "from pathlib import Path; from scripts.prepare_visionworkshop_modular_release import package_downloader; package_downloader(Path('../VisionWorkshop-Downloader.zip'))"
           if ($LASTEXITCODE) { throw 'Independent downloader packaging failed.' }
           Pop-Location
-          & $env:BUILD_PYTHON packager/scripts/publish_visionworkshop.py p5-release --candidate candidate --downloader VisionWorkshop-Downloader.zip --tag $env:RELEASE_TAG --write-pin reports/approved-inputs.json
+          & $env:BUILD_PYTHON packager/scripts/publish_visionworkshop.py p5-release --candidate candidate --downloader VisionWorkshop-Downloader.zip --tag $env:RELEASE_TAG --history $env:P5_HISTORY --write-pin reports/approved-inputs.json
           if ($LASTEXITCODE) { throw 'Candidate input preflight failed.' }
       - name: Bind real asset IDs and stop at one verified non-public Draft
         env:
           GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
         run: |
-          & $env:BUILD_PYTHON packager/scripts/publish_visionworkshop.py p5-release --candidate candidate --downloader VisionWorkshop-Downloader.zip --tag $env:RELEASE_TAG --stage-draft --approved-pin reports/approved-inputs.json --output sealed
+          & $env:BUILD_PYTHON packager/scripts/publish_visionworkshop.py p5-release --candidate candidate --downloader VisionWorkshop-Downloader.zip --tag $env:RELEASE_TAG --history $env:P5_HISTORY --stage-draft --approved-pin reports/approved-inputs.json --output sealed
           if ($LASTEXITCODE) { throw 'Staging failed or outcome is unknown. Inspect the existing release; do not retry.' }
           $r = Get-Content sealed/sealed-receipt.json -Raw | ConvertFrom-Json
           if ($r.repository -cne $env:RELEASE_REPO -or $r.tag -cne $env:RELEASE_TAG -or $r.release_id -le 0) { throw 'Invalid sealed receipt.' }
           "Sealed Draft ID: $($r.release_id); receipt SHA-256: $((Get-FileHash sealed/sealed-receipt.json).Hash.ToLowerInvariant())" >> $env:GITHUB_STEP_SUMMARY
-          'Await real Windows installation and independent review before the separate publish dispatch.' >> $env:GITHUB_STEP_SUMMARY
+          'Await independent review of the sealed candidate before the separate publish dispatch.' >> $env:GITHUB_STEP_SUMMARY
       - name: Keep only the small non-secret gate receipt, never source, build tree, media or logs
         uses: actions/upload-artifact@v4
         with:
@@ -172,11 +200,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
-      - name: Check out the release controller and its parent (no product checkout)
+      - name: Check out the release controller (no product checkout)
         uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
@@ -194,13 +221,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STAGE_RUN_ID" > "$RUNNER_TEMP/stage-run.json"
           stage_sha="$(jq -er --arg repo "$GITHUB_REPOSITORY" 'select(.repository.full_name==$repo and .head_repository.full_name==$repo and .head_branch=="master" and .run_attempt==1 and .event=="workflow_dispatch" and .status=="completed" and .conclusion=="success" and .path==".github/workflows/visionworkshop-p5-stable.yml") | .head_sha' "$RUNNER_TEMP/stage-run.json")"
           [[ "$stage_sha" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
-          if [[ "$stage_sha" != "$GITHUB_SHA" ]]; then
-            # Only the already-sealed r1 may use its direct, workflow-only runner-fix successor.
-            [[ "$stage_sha" == bf5431286e46e03e61603572c9d84ce6a202cbe3 && "$STAGE_RUN_ID" == 48709609671 && "$RELEASE_ID" == 477665702 ]]
-            [[ "$(git show -s --format=%P "$GITHUB_SHA")" == "$stage_sha" ]]
-            [[ "$(git diff --no-renames --name-status "$stage_sha" "$GITHUB_SHA")" == $'M\t.github/workflows/visionworkshop-p5-stable.yml' ]]
-          fi
-          git -c advice.detachedHead=false checkout --detach "$stage_sha"
+          [[ "$stage_sha" == "$GITHUB_SHA" ]]
           [[ "$(git rev-parse HEAD)" == "$stage_sha" && -z "$(git status --porcelain)" ]]
           gh run download "$STAGE_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "p5-sealed-receipt-$STAGE_RUN_ID" --dir "$RUNNER_TEMP/p5-receipt"
           receipt="$RUNNER_TEMP/p5-receipt/sealed-receipt.json"

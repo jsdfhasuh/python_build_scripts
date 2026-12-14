@@ -212,6 +212,14 @@ def inputs(root, tag, downloader, histories=(), *, validate=validateLocal):
              and all(type(s.get(k)) is int and s[k] > 0 for k in ('release_id','asset_id')),
              'Historical shards require immutable references into the official repository')
       prior.setdefault((p['name'],p['size'],p['sha256']), []).append(s)
+  # bindPrevious mirrors public parts under their content hash. Check the only
+  # two supported local layouts before creating a draft, not during upload.
+  for part in parts(doc):
+    checkRecord(part)
+    name = part['name']
+    mirror = 'materials/' + part['sha256'] + '/' + name
+    demand(part['source'] in ({'kind':'offline','path':name}, {'kind':'offline','path':mirror}),
+           'Unvalidated local candidate material')
   return doc, pin, prior
 
 
@@ -350,13 +358,14 @@ def releaseCandidate(root, tag, downloader, output, history, reviewed, remote, *
         return False
       demand(matches(asset, row), 'Historical asset ID changed content: ' + row['name'])
       return True
+    from vision_train_sbs_delivery import partPath
     known = distinct(releases, 'id')
     stage = 'bind and upload independent shards'
     for p in parts(doc):
-      checkRecord(p)
       token = (p['name'], p['size'], p['sha256'])
-      local = root / 'media' / p['name']
-      demand(p['source'] == {'kind':'offline', 'path':p['name']}, 'Unvalidated local candidate material')
+      local = partPath(root / 'media', p)
+      # The pinned history and live asset identity, not the mirror hint, decide reuse.
+      p.pop('original_source', None)
       existing = next((s for s in prior.get(token, ()) if original(s, p, known)), None)
       if existing:
         demand(p['name'].casefold() not in seen, 'Duplicate logical material')
