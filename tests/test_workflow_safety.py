@@ -89,6 +89,8 @@ class WorkflowSafetyTests(unittest.TestCase):
                  and jobName == 'windows-modular-candidate') or
                 (path.name == 'visionworkshop-modular-preview-release.yml'
                  and jobName == 'publish-preview') or
+                (path.name == 'visionworkshop-p5-stable.yml'
+                 and jobName == 'publish') or
                 (path.name == 'visionworkshop-modular-preview-preflight.yml'
                  and jobName == 'preflight-preview') or
                 (path.name == 'visionworkshop-core-diagnostic.yml'

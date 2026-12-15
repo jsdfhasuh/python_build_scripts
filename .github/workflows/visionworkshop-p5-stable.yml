@@ -24,7 +24,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
 concurrency:
   group: visionworkshop-p5-stable-release
   cancel-in-progress: false
@@ -197,6 +196,9 @@ jobs:
 
   publish:
     if: github.repository == 'jsdfhasuh/python_build_scripts' && github.ref == 'refs/heads/master' && inputs.operation == 'publish-reviewed'
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
