@@ -237,6 +237,10 @@ def verifyArchive(media, row, *, module=None):
             records['dependency-lock.json']['sha256']==light['dependency_lock_sha256'],
             'Independent Core material has a different identity, ABI or dependency lock')
     require(all(path in records for path in light['entrypoints']), 'Independent Core lacks a required entry')
+    if 'launcher_sha256' in light or 'launcher.bin' in records:
+      payload = records.get('launcher.bin')
+      require(payload and 0 < payload['size'] <= 8 * 1024 * 1024 and
+              payload['sha256'] == light.get('launcher_sha256'), 'Core launcher payload mismatch')
     del records['core-files.json']
     require(sorted(records.values(),key=lambda r:r['path'])==inv['files'],'Independent Core inventory differs')
   else:
@@ -308,6 +312,9 @@ def verifyBaseline(parts, baseline, snapshot, doc, launcherSha):
     expected.add(corePath+'core-files.json')
     inspectTree(corePath, json.loads(inv)['files'])
     core = json.loads(z.read(corePath+'core.json'))
+    if 'launcher_sha256' in core:
+      require(core['launcher_sha256'] == launcherSha == hashMember(corePath+'launcher.bin'),
+              'Baseline and online Core launchers differ')
     require(core.get('core_build_id') == doc['core']['core_build_id'] and core.get('source') == doc['core']['source']
             and core.get('entrypoint') == ENTRY and core.get('python') == ABI
             and set(core['catalog']) == set(doc['modules']), 'Wrong Core build, ABI or incomplete catalog')

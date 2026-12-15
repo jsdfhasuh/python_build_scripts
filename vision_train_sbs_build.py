@@ -279,11 +279,21 @@ def finishCandidate(args, output: Path, reports: Path, core: Path, modules: Path
                                 + contractId[:12] + '.tar.zst', files=sorted(rows, key=lambda r:r['path']))
     selected[name] = {**metadataCatalog[name], 'content_sha256': contentId, 'archive': archive,
                       'ownership_receipt_sha256': fileHash(receiptPath)}
+  # P5 clients including 1.1.1 fetch the Core archive, never the baseline ZIP.
+  nativeDir = output / 'compiler-launcher'
+  nativeDir.mkdir()
+  launcherSource = source / 'scripts/native/sbs-launcher.c'
+  launcher, log = buildNativeExecutable(nativeDir, launcherSource, 'VisionWorkshop.exe', 'sbs-launcher',
+                                        ('user32.lib', 'shell32.lib'), compileOptions=('/utf-8',))
+  launcherSha = fileHash(launcher)
+  copyFile(launcher, layout / 'VisionWorkshop.exe')
+  copyFile(launcher, core / 'launcher.bin')
   # No release revision, module content hashes or full payload tables in this metadata.
   preloads = [{'path': crtProfile['core_files'][name], 'sha256': crtProfile['files'][name]['sha256']}
               for name in crtProfile['preload_order']]
   filesBeforeFreeze = [{'path': name} for name, _ in regularFiles(core)]
   coreRecord = {'protocol_version': 5, 'launcher_api': 1, 'state_format': 1,
+    'launcher_sha256': launcherSha,
     'core_build_id': args.build_id, 'version': args.core_version, 'source': sourceIds,
     'font_files': fontFiles(core, profile),
     'python': lock['python'], 'entrypoint': 'VisionWorkshopCore.exe',
@@ -299,6 +309,9 @@ def finishCandidate(args, output: Path, reports: Path, core: Path, modules: Path
                   Path(branding['icon_source']), crtRoot, crtProfile, sbsSource=source,
                   sbsOptional=tuple(root for spec in catalog.values() for root in spec['import_roots']))
   files = fileRows(core)
+  if (fileHash(layout / 'VisionWorkshop.exe') != launcherSha or not any(
+      row['path'] == 'launcher.bin' and row['sha256'] == launcherSha for row in files)):
+    raise BuildConfigError('The root and Core must contain the same launcher')
   from vision_train_modular_build import P5_RETIRED_ENTRIES, P5_RETIRED_SCRIPTS
   paths={row['path'] for row in files}
   required={'python/'+p for p in ('sbs_catalog.py','sbs_media.py','sbs_runtime.py','sbs_transfer.py',
@@ -318,12 +331,6 @@ def finishCandidate(args, output: Path, reports: Path, core: Path, modules: Path
                 'sha256': inventory})
   coreArchive = packageMaterial(core, media, 'VisionWorkshop-Core-' + manifest[:20] + '-'
                                 + inventory[:12] + '.tar.zst', files=sorted(files, key=lambda r:r['path']))
-  nativeDir = output / 'compiler-launcher'
-  nativeDir.mkdir()
-  launcherSource = source / 'scripts/native/sbs-launcher.c'
-  launcher, log = buildNativeExecutable(nativeDir, launcherSource, 'VisionWorkshop.exe', 'sbs-launcher',
-                                        ('user32.lib', 'shell32.lib'), compileOptions=('/utf-8',))
-  copyFile(launcher, layout / 'VisionWorkshop.exe')
   # Move, do not copy, selected slots into the new standalone layout.
   chosen = closure(args.install_module, selected)
   snapshot = {'protocol_version': 5, 'core': {'slot': core.name, 'manifest_sha256': manifest,
@@ -389,7 +396,7 @@ def finishCandidate(args, output: Path, reports: Path, core: Path, modules: Path
             'release_manifest_sha256':fileHash(media/'release-manifest.json'),
             'local_reused_compressed_bytes':sum(selected[name]['archive']['size'] for name in reused),
             'verified_original_RECORD_selections': sourceSelections,
-            'launcher_source_sha256': fileHash(launcherSource), 'launcher_sha256': fileHash(launcher),
+            'launcher_source_sha256': fileHash(launcherSource), 'launcher_sha256': launcherSha,
             'launcher_compile_log_sha256': fileHash(log)}
   writeRecord(reports / 'sbs-build-summary.json', result)
   return result

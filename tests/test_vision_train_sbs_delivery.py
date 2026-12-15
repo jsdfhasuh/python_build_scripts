@@ -17,7 +17,7 @@ from vision_train_sbs_delivery import (ABI, ENTRY, expectedPair, initialBoot, re
 from vision_train_sbs_revision import buildRevision
 
 
-def sealedCandidate(path, *, installed=False, channel='preview'):
+def sealedCandidate(path, *, installed=False, channel='preview', launcherPayload=None):
   root=Path(path); media=root/'media'; reports=root/'reports'; layout=root/'layout/VisionWorkshop'
   (reports/'shipped-wheel-evidence').mkdir(parents=True)
   core=layout/'versions/core-fixture'; core.mkdir(parents=True)
@@ -50,7 +50,12 @@ def sealedCandidate(path, *, installed=False, channel='preview'):
       shutil.copytree(base,layout/'modules'/name/'module-selected')
   source={'app_sha':'a'*40,'packager_sha':'b'*40}
   build='fixture-1';release={'channel':channel,'core_version':'1.2.0','release_revision':1}
+  launcher = {}
+  if launcherPayload is not None:
+    (core/'launcher.bin').write_bytes(launcherPayload)
+    launcher['launcher_sha256'] = fileHash(core/'launcher.bin')
   writeRecord(core/'core.json',{'protocol_version':5,'launcher_api':1,'state_format':1,'core_build_id':build,
+      **launcher,
       'version':'1.2.0','source':source,'python':ABI,'entrypoint':ENTRY,'dependency_lock_sha256':lock_sha,
       'catalog':catalog,'python_paths':['python'],'dll_dirs':[],'preload_dlls':[],
       'entrypoints':[ENTRY,'python/main.py']})
@@ -76,6 +81,15 @@ def sealedCandidate(path, *, installed=False, channel='preview'):
 
 
 class SealedCandidateTests(unittest.TestCase):
+  def testOnlineCoreAndBaselineShareOneLauncher(self):
+    with tempfile.TemporaryDirectory() as temp:
+      doc = sealedCandidate(temp, launcherPayload=b'not executable: fixture launcher')
+      self.assertEqual(validateCandidate(Path(temp)), doc)
+    with tempfile.TemporaryDirectory() as temp:
+      sealedCandidate(temp, launcherPayload=b'a different launcher')
+      with self.assertRaisesRegex(BuildConfigError, 'launchers differ'):
+        validateCandidate(Path(temp))
+
   def testCompleteCandidateWithSelectedOrUnselectedModule(self):
     for installed in (True,False):
       with tempfile.TemporaryDirectory() as temp:
