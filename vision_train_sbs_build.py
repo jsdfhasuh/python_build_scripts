@@ -13,6 +13,7 @@ from build_config import BuildConfigError
 from build_records import fileHash
 from build_records import rejectLinks
 from scripts.build_windows_native import buildNativeExecutable
+from scripts.build_windows_native import verifyIconData
 from vision_train_sbs_archive import BLOCK
 from vision_train_sbs_archive import ZSTD_VERSION
 from vision_train_sbs_archive import ZSTD_WHEEL
@@ -196,6 +197,20 @@ def baselineZip(layout: Path, destination: Path, *, initialSnapshot: dict | None
                                            'source': {'kind': 'offline', 'path': name}}]}
 
 
+def verifyBaselineIcons(archive: Path, slot: str, branding: dict) -> None:
+  """Check the shipping bytes before splitting the ZIP into volumes."""
+  core = f'VisionWorkshop/versions/{slot}/'
+  with zipfile.ZipFile(archive) as bundle:
+    icon = bundle.read(core + 'python/' + branding['window_icon'])
+    if hashlib.sha256(icon).hexdigest() != branding['window_icon_sha256']:
+      raise BuildConfigError('Packaged window icon differs from the approved branding')
+    launcher = bundle.read('VisionWorkshop/VisionWorkshop.exe')
+    if launcher != bundle.read(core + 'launcher.bin'):
+      raise BuildConfigError('Packaged launcher differs from the Core update payload')
+    verifyIconData(launcher, icon, 'VisionWorkshop.exe')
+    verifyIconData(bundle.read(core + ENTRY), icon, ENTRY)
+
+
 def closure(chosen: list[str], records: dict) -> list[str]:
   seen, pending = set(), list(chosen)
   while pending:
@@ -283,8 +298,10 @@ def finishCandidate(args, output: Path, reports: Path, core: Path, modules: Path
   nativeDir = output / 'compiler-launcher'
   nativeDir.mkdir()
   launcherSource = source / 'scripts/native/sbs-launcher.c'
+  icon = Path(branding['icon_source'])
   launcher, log = buildNativeExecutable(nativeDir, launcherSource, 'VisionWorkshop.exe', 'sbs-launcher',
-                                        ('user32.lib', 'shell32.lib'), compileOptions=('/utf-8',))
+                                        ('user32.lib', 'shell32.lib'), compileOptions=('/utf-8',),
+                                        icon=icon)
   launcherSha = fileHash(launcher)
   copyFile(launcher, layout / 'VisionWorkshop.exe')
   copyFile(launcher, core / 'launcher.bin')
@@ -306,7 +323,7 @@ def finishCandidate(args, output: Path, reports: Path, core: Path, modules: Path
                     'site-packages/zstandard/__init__.py']}
   writeRecord(core / 'core.json', coreRecord)
   buildFrozenCore(args.build_python.resolve(), buildInfo, core, coreRecord, output, reports,
-                  Path(branding['icon_source']), crtRoot, crtProfile, sbsSource=source,
+                  icon, crtRoot, crtProfile, sbsSource=source,
                   sbsOptional=tuple(root for spec in catalog.values() for root in spec['import_roots']))
   files = fileRows(core)
   if (fileHash(layout / 'VisionWorkshop.exe') != launcherSha or not any(
@@ -374,7 +391,9 @@ def finishCandidate(args, output: Path, reports: Path, core: Path, modules: Path
     'initialise_layout(Path(sys.argv[2]),json.loads(Path(sys.argv[3]).read_bytes()))',
     str(source), str(layout), str(recordPath)], check=True, timeout=60)
   baselineFile=media/('VisionWorkshop-'+args.core_version+'-r'+str(args.release_revision)+'.zip')
-  baseline,bootstrap=splitBaseline(baselineFile,baselineZip(layout,baselineFile))
+  baseline = baselineZip(layout, baselineFile)
+  verifyBaselineIcons(baselineFile, core.name, branding)
+  baseline, bootstrap = splitBaseline(baselineFile, baseline)
   releaseDoc = {'protocol_version': 5, 'launcher_api': 1, 'state_format': 1, **release,
                 'release_notes': args.bound_notes, 'python': ABI, 'entrypoint': ENTRY,
                 'source': sourceIds, 'core': {'core_build_id': args.build_id, 'source': sourceIds,
@@ -396,6 +415,7 @@ def finishCandidate(args, output: Path, reports: Path, core: Path, modules: Path
             'release_manifest_sha256':fileHash(media/'release-manifest.json'),
             'local_reused_compressed_bytes':sum(selected[name]['archive']['size'] for name in reused),
             'verified_original_RECORD_selections': sourceSelections,
+            'verified_icon_sha256': branding['window_icon_sha256'],
             'launcher_source_sha256': fileHash(launcherSource), 'launcher_sha256': launcherSha,
             'launcher_compile_log_sha256': fileHash(log)}
   writeRecord(reports / 'sbs-build-summary.json', result)

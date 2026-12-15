@@ -4,7 +4,6 @@ import hashlib
 import importlib.metadata
 import json
 import os
-import struct
 import subprocess
 import sys
 import tempfile
@@ -18,10 +17,14 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
 
 from branding_fixtures import makeIco
+from build_config import BuildConfigError
 from build_records import readJsonObject
 from build_records import gitCommit
 from portable_release import verifyArchive
 from console_utils import configureConsole
+from scripts.build_windows_native import buildNativeExecutable
+from scripts.build_windows_native import verifyIconData
+from vision_train_sbs_build import verifyBaselineIcons
 
 
 def run(command: list[str], *, cwd: Path | None = None, timeout: int = 600) -> str:
@@ -35,25 +38,35 @@ def run(command: list[str], *, cwd: Path | None = None, timeout: int = 600) -> s
 
 
 def verifyIcon(executable: Path, icon: Path) -> None:
-  import pefile
-  data = icon.read_bytes()
-  count = struct.unpack_from('<H', data, 4)[0]
-  expected = set()
-  for index in range(count):
-    length, offset = struct.unpack_from('<II', data, 6 + 16 * index + 8)
-    expected.add(hashlib.sha256(data[offset:offset + length]).hexdigest())
-  found = set()
-  with pefile.PE(str(executable)) as image:
-    for kind in image.DIRECTORY_ENTRY_RESOURCE.entries:
-      if kind.id != 3:
-        continue
-      for entry in kind.directory.entries:
-        for language in entry.directory.entries:
-          resource = language.data.struct
-          payload = image.get_data(resource.OffsetToData, resource.Size)
-          found.add(hashlib.sha256(payload).hexdigest())
-  if not expected.issubset(found):
-    raise RuntimeError('EXE icon resources do not match the supplied ICO image data')
+  verifyIconData(executable.read_bytes(), icon.read_bytes(), executable.name)
+
+
+def verifyNativeLauncher(root: Path, core: Path, icon: Path) -> None:
+  source = root / 'launcher.c'
+  source.write_text(
+    '#include <windows.h>\n'
+    'int WINAPI wWinMain(HINSTANCE a, HINSTANCE b, PWSTR c, int d) {\n'
+    '  (void)a; (void)b; (void)c; (void)d; return 0;\n}\n', encoding='ascii')
+  branding = {'window_icon': icon.name, 'window_icon_sha256': hashlib.sha256(icon.read_bytes()).hexdigest()}
+  prefix = 'VisionWorkshop/versions/test/'
+  for label, resource in [('branded', icon), ('iconless', None)]:
+    output = root / label
+    output.mkdir()
+    launcher, _ = buildNativeExecutable(output, source, 'VisionWorkshop.exe', label, (), icon=resource)
+    archive = output / 'baseline.zip'
+    with zipfile.ZipFile(archive, 'x') as bundle:
+      bundle.write(launcher, 'VisionWorkshop/VisionWorkshop.exe')
+      bundle.write(launcher, prefix + 'launcher.bin')
+      bundle.write(core, prefix + 'VisionWorkshopCore.exe')
+      bundle.write(icon, prefix + 'python/' + icon.name)
+    try:
+      verifyBaselineIcons(archive, 'test', branding)
+    except BuildConfigError as exc:
+      if resource is not None or 'VisionWorkshop.exe' not in str(exc):
+        raise
+    else:
+      if resource is None:
+        raise RuntimeError('Packaged launcher without an icon passed verification')
 
 
 def main() -> int:
@@ -150,6 +163,9 @@ def main() -> int:
         raise RuntimeError('The updater fixture did not launch')
       if png is not None:
         verifyIcon(executable, icon)
+      if index == 0:
+        verifyNativeLauncher(root, executable, icon)
+        evidence['native_launcher_icons'] = {'branded_zip': 'passed', 'iconless_zip': 'rejected'}
       reuseArguments = arguments.copy()
       reuseArguments[reuseArguments.index('--output-directory') + 1] = str(root / f'reused-{index}')
       reuseArguments += ['--skip-build', '--build-record-path', str(recordPath)]
