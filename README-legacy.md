@@ -5,44 +5,18 @@
 通过读取 `configs/*.json` 生成并执行 PyInstaller 命令。
 
 仓库只维护构建逻辑、打包配置和 GitHub Actions workflow，不包含被打包应用本身的源码。
-v1 默认目标为 `emo-vision-train`，源码仓库为 `jsdfhasuh/emo-vision-train`，
-发布仓库为 `jsdfhasuh/emo-vision-train-release`。仓库也提供 `emo-master` 目标，
-用于生成 Windows x64 便携版和当前用户 Inno Setup 安装包。
+本页用于仍使用通用构建器的其他产品，不适用于 VisionWorkshop；后者只走 [P5](docs/p5-build.md)。
+emo-master 支持 Windows x64 便携版和当前用户 Inno Setup 安装包。
 
 ## 使用说明
 
-### 运行构建
-```bash
-python build.py
-```
-
-本地构建外部源码时，需要先设置 `SOURCE_ROOT`：
-
-```powershell
-$env:SOURCE_ROOT = "D:\training_platform"
-$env:RELEASE_TAG = "v0.0.0-local"
-python build.py --config configs\emo-vision-train.json --dry-run
-```
-
-### 仅打印命令（不执行）
-```bash
-python build.py --dry-run
-```
-
-### 清理构建缓存
-```bash
-python build.py --clean
-```
-
-### 指定 spec 输出目录
-```bash
-python build.py --specpath <dir>
-```
+设置 SOURCE_ROOT 后运行 python build.py --config <目标配置> --dry-run。
+按需要使用 --clean 或 --specpath 仔细核对目标参数；不再默认选中任何产品。
 
 ### GitHub Actions 发布
 在 GitHub Actions 中手动运行 `Release Windows Build` workflow：
-- `target`: 默认 `emo-vision-train`
-- `source_ref`: 源码仓分支、tag 或 commit，默认 `codex/yolo-pose-custom-ai-labeling`
+- target: 必填，按产品显式指定，不可用于 VisionWorkshop
+- source_ref: 必填，源码仓分支、标签或提交
 - `previous_source_ref`: 可选，Release Notes 的源码对比起点，例如 `v1.0`
 - `release_tag`: Release tag，例如 `v1.2.3`
 - `release_repo`: 发布仓，格式 `owner/repo`；留空时使用目标配置里的 `release_repo`，再留空则使用当前 workflow 仓库
@@ -66,25 +40,10 @@ workflow 同时支持 `workflow_call`。应用仓可以先执行自己的测试�
 推荐日常使用项目专用的交互式发布向导：
 
 ```powershell
-python scripts\release_wizard_emo_vision_train.py
-python scripts\release_wizard_emo_master.py
+python scripts/release_wizard_emo_master.py
 ```
 
-两个入口共用 `release_wizard_common.py`，但固定选择各自 target，并分别保存本地默认值。
 `emo-master` 向导会读取源码中的 `__version__`，只接受与它一致的 Release tag。
-
-```powershell
-.\scripts\publish-local-release.ps1 `
-  -Target emo-vision-train `
-  -ReleaseTag v1.2.3 `
-  -SourceRoot D:\training_platform `
-  -PreviousSourceRef v1.0 `
-  -Notes "1.2.3"
-```
-
-脚本会上传两个 Release assets：
-- `emo-vision-train-windows-v1.2.3.zip`
-- `manifest.json`
 
 `emo-master` 启用了 installer，会生成三个 assets，并在构建期间验证便携版自检、
 静默安装、自检、卸载和用户数据保留：
@@ -116,29 +75,8 @@ Release Notes 的 changelog range 按以下顺序决定：
 3. 源码仓最新 tag，例如 `v1.0..HEAD`
 4. 找不到起点时回退到最近 30 个 commits
 
-可以用 Markdown 文件完全覆盖 Release 页面正文：
-
-```powershell
-.\scripts\publish-local-release.ps1 `
-  -Target emo-vision-train `
-  -ReleaseTag v1.2.3 `
-  -SourceRoot D:\training_platform `
-  -ReleaseBodyPath .\release-notes\v1.2.3.md
-```
-
-只更新 Release 页面正文、不重新构建、不重新上传 zip/manifest：
-
-```powershell
-.\scripts\publish-local-release.ps1 `
-  -Target emo-vision-train `
-  -ReleaseTag v1.0.7 `
-  -SourceRoot D:\training_platform `
-  -PreviousSourceRef v1.0 `
-  -NotesOnly
-```
-
-updater 可以使用固定 manifest 地址：
-`https://github.com/jsdfhasuh/emo-vision-train-release/releases/latest/download/manifest.json`
+其他产品的正文覆盖和仅更新说明仍按其发布要求使用 -ReleaseBodyPath / -NotesOnly。
+以下清单字段仅适用于仍用该格式的非 VisionWorkshop 目标。
 
 `manifest.json` 字段：
 - `version`: 从 `ReleaseTag` 去掉开头 `v` 得到，例如 `v1.2.3` -> `1.2.3`

@@ -745,37 +745,17 @@ def makeParser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
   configureConsole()
-  originalDirectory = Path.cwd()
-  originalEnvironment = {name: os.environ.get(name) for name in ('SOURCE_ROOT', 'RELEASE_TAG')}
-  try:
-    raw = list(sys.argv[1:] if argv is None else argv)
-    if raw[:1] == ['p5-release']:
-      from vision_train_sbs_publish import main as sbsMain
-      return sbsMain(raw[1:])
-    args = makeParser().parse_args(argv)
-    # Resolve user CLI paths before adopting the legacy packager working directory.
-    for name in ('source_root', 'config', 'build_record_path', 'release_body_path', 'delta_base_lock'):
-      value = getattr(args, name)
-      if value:
-        setattr(args, name, str(Path(value).expanduser().absolute()))
-    if args.config:
-      args.config = Path(args.config)
-    os.chdir(ROOT)
-    runRelease(args)
-    return 0
-  except CompilerError as exc:
-    print(str(exc), file=sys.stderr)
-    return exc.returncode
-  except (BuildConfigError, OSError, ValueError, zipfile.BadZipFile, RuntimeError) as exc:
-    print(f'Portable release failed: {exc}', file=sys.stderr)
+  raw = list(sys.argv[1:] if argv is None else argv)
+  if raw[:1] != ['p5-release']:
+    print('VisionWorkshop: use P5 scripts/release_wizard_emo_vision_train.py (build-sbs / validate / p5-release).',
+          file=sys.stderr)
     return 1
-  finally:
-    os.chdir(originalDirectory)
-    for name, value in originalEnvironment.items():
-      if value is None:
-        os.environ.pop(name, None)
-      else:
-        os.environ[name] = value
+  from vision_train_sbs_publish import main as sbsMain
+  try:
+    return sbsMain(raw[1:])
+  except (BuildConfigError, OSError, ValueError, zipfile.BadZipFile, RuntimeError) as exc:
+    print(f'P5 release failed: {exc}', file=sys.stderr)
+    return 1
 
 
 if __name__ == '__main__':

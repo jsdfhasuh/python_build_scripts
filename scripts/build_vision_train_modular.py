@@ -1,4 +1,4 @@
-"""Explicit Windows candidate builder (P5 build-sbs/revise-module and existing P4); never publishes."""
+"""Explicit Windows candidate builder (P5 build-sbs/revise-module); never publishes."""
 
 from pathlib import Path
 import sys

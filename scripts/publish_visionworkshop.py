@@ -1,4 +1,4 @@
-"""CLI shim for the shared portable release implementation."""
+"""Compatibility launcher for explicit P5 publication only."""
 
 import sys
 from pathlib import Path

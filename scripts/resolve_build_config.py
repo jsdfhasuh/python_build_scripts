@@ -17,7 +17,7 @@ from console_utils import configureConsole
 def main() -> int:
   configureConsole()
   parser = argparse.ArgumentParser(description=__doc__)
-  parser.add_argument('--config', type=Path, default=ROOT / 'configs/emo-vision-train.json')
+  parser.add_argument('--config', type=Path, required=True)
   parser.add_argument('--branding-profile')
   parser.add_argument('--program-name')
   parser.add_argument('--icon-path')
@@ -27,6 +27,8 @@ def main() -> int:
   parser.add_argument('--check-publication', action='store_true')
   parser.add_argument('--output', type=Path, help='New private JSON file; never overwrite a file')
   args = parser.parse_args()
+  if args.config.resolve() == ROOT / 'configs/emo-vision-train.json':
+    parser.error('VisionWorkshop uses the P5 candidate validator, not a full ZIP profile')
   try:
     resolved = resolveBuildConfig(
       args.config, profilePath=args.branding_profile, programName=args.program_name,

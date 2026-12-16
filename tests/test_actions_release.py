@@ -360,27 +360,18 @@ class WorkflowTests(unittest.TestCase):
     data = yaml.safe_load((ci.ROOT / '.github/workflows' / name).read_text(encoding='utf-8'))
     return data, data.get('on', data.get(True))
 
-  def test_both_entrypoints_expose_document_and_baseline_inputs(self):
-    required = {'release_tag', 'delta_base_tag', 'release_title', 'notes', 'mandatory',
-                'previous_source_ref', 'release_body_path', 'changelog_all', 'packager_ref'}
-    for name in ('release-windows.yml', 'visionworkshop-portable.yml'):
-      _, events = self.load(name)
-      dispatch = events['workflow_dispatch']['inputs']
-      called = events['workflow_call']['inputs']
-      self.assertEqual(set(dispatch), set(called))
-      self.assertTrue(required <= set(dispatch))
-      self.assertLessEqual(len(dispatch), 25)
-      for inputs in (dispatch, called):
-        self.assertEqual(inputs['delta_base_tag']['default'], 'auto')
-        self.assertFalse(inputs['release_tag'].get('required', False))
-
-  def test_legacy_entry_routes_train_only_to_shared_workflow(self):
+  def test_legacy_entry_cannot_route_visionworkshop_to_other_products(self):
     data, events = self.load('release-windows.yml')
-    train, master = data['jobs']['vision_train'], data['jobs']['build']
+    train, master = data['jobs']['retired_visionworkshop'], data['jobs']['build']
     self.assertEqual(train['if'], "inputs.target == 'emo-vision-train'")
     self.assertEqual(master['if'], "inputs.target != 'emo-vision-train'")
-    self.assertEqual(train['uses'], './.github/workflows/visionworkshop-portable.yml')
-    self.assertEqual(train['with']['branding_profile'], 'profiles/visionworkshop.json')
+    self.assertIn('visionworkshop-p5-stable.yml', train['steps'][0]['run'])
+    self.assertIn('exit 1', train['steps'][0]['run'])
+    for trigger in ('workflow_dispatch', 'workflow_call'):
+      inputs = events[trigger]['inputs']
+      self.assertNotIn('default', inputs['target'])
+      self.assertTrue(inputs['target']['required'])
+      self.assertNotIn('delta_base_tag', inputs)
     self.assertEqual(events['workflow_dispatch']['inputs']['publish_release']['default'], 'auto')
     self.assertIs(events['workflow_call']['inputs']['publish_release']['default'], False)
     steps = master['steps']
@@ -393,63 +384,6 @@ class WorkflowTests(unittest.TestCase):
     self.assertIn('.\\scripts\\publish-local-release.ps1 @publishArgs', buildStep['run'])
     self.assertIn("$env:PUBLISH_RELEASE_INPUT -eq 'false'", buildStep['run'])
     self.assertEqual(steps[-1]['with']['path'], 'packager/release-output/*')
-
-  def test_ci_uses_runtime_installer_and_profile_cache_key(self):
-    data, _ = self.load('visionworkshop-portable.yml')
-    steps = data['jobs']['build']['steps']
-    installer = next(step for step in steps if step.get('name') ==
-                     'Install verified Vision Train GPU dependencies')
-    self.assertIn('vision_train_runtime.py install', installer['run'])
-    self.assertIn('$LASTEXITCODE', installer['run'])
-    self.assertNotIn('pip install @packages', installer['run'])
-    pythonStep = next(step for step in steps if 'setup-python' in step.get('uses', ''))
-    self.assertIn('ci/vision-train-runtime.json', pythonStep['with']['cache-dependency-path'])
-
-  def test_release_phases_share_one_isolated_interpreter_and_stop_on_failure(self):
-    data, _ = self.load('visionworkshop-portable.yml')
-    job = data['jobs']['build']
-    steps = job['steps']
-    isolate = next(step for step in steps if step.get('name') ==
-                   'Create isolated build environment')
-    self.assertIn('python -m venv $venv', isolate['run'])
-    self.assertNotIn('--system-site-packages', isolate['run'])
-    self.assertIn('sys.prefix != sys.base_prefix', isolate['run'])
-    self.assertIn('BUILD_PYTHON=$buildPython', isolate['run'])
-    self.assertIn('$env:GITHUB_ENV', isolate['run'])
-    self.assertEqual(job['env']['PYTHONNOUSERSITE'], '1')
-    phases = {
-      'Install ICO validator': '-m pip install Pillow',
-      'Preflight before heavy dependencies': '-X utf8 actions_release.py prepare',
-      'Install verified Vision Train GPU dependencies':
-        '-X utf8 vision_train_runtime.py install',
-      'Build through the shared portable entry': '-X utf8 actions_release.py build',
-      'Verify and stage public protocol assets': '-X utf8 actions_release.py stage',
-    }
-    for name, command in phases.items():
-      with self.subTest(phase=name):
-        step = next(step for step in steps if step.get('name') == name)
-        self.assertLess(steps.index(isolate), steps.index(step))
-        self.assertIn('& $env:BUILD_PYTHON ' + command, step['run'])
-        self.assertNotRegex(step['run'], r'(?m)^\s*python(?:\.exe)?\s')
-        self.assertNotIn('continue-on-error', step)
-        self.assertIn(step.get('if', 'success()'), ('success()', '${{ success() }}'))
-        self.assertIn('$LASTEXITCODE', step['run'])
-
-  def test_shared_preparation_and_execution_use_frozen_state(self):
-    data, _ = self.load('visionworkshop-portable.yml')
-    steps = data['jobs']['build']['steps']
-    prepare = next(step for step in steps if step.get('name') == 'Preflight before heavy dependencies')
-    execute = next(step for step in steps if step.get('name') == 'Build through the shared portable entry')
-    self.assertIn('actions_release.py prepare', prepare['run'])
-    self.assertIn('actions_release.py build', execute['run'])
-    self.assertIn('RELEASE_INPUTS_JSON', prepare['env'])
-    self.assertNotIn('RELEASE_INPUTS_JSON', execute['env'])
-    for step in (prepare, execute):
-      self.assertEqual(step['env']['GH_TOKEN'], '${{ secrets.RELEASE_REPO_TOKEN || github.token }}')
-      self.assertEqual(step['env']['RELEASE_REPO_TOKEN'], '${{ secrets.RELEASE_REPO_TOKEN }}')
-    for step in steps:
-      self.assertNotIn('${{ inputs.', step.get('run', ''))
-
 
 class ExecutionTests(unittest.TestCase):
   def test_build_cannot_publish_with_only_a_read_token(self):

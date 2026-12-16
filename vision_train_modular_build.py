@@ -1,4 +1,4 @@
-"""Build clean, independent P5 deliveries; P4 preparation is retained for existing clients."""
+"""Build clean, independent P5 deliveries."""
 
 import argparse
 import ast
@@ -29,7 +29,6 @@ from build_records import gitState
 from build_records import objectHash
 from build_records import rejectLinks
 from build_records import scanFiles
-from scripts.build_windows_native import buildNativeExecutable
 from scripts import verify_vision_train_modules as loader
 from vision_train_modular_crt import loadRuntimeProfile
 from vision_train_modular_crt import prepareRuntime
@@ -48,8 +47,6 @@ from vision_train_module_inventory import verifyRecordHash
 ROOT = Path(__file__).resolve().parent
 PROFILE = ROOT / 'ci/visionworkshop-modular.json'
 OMIT_SOURCE_PARTS = {'.git', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache'}
-CORE_HANDOFF_SOURCE = 'scripts/native/core-update-handoff.c'
-CORE_HANDOFF_BINARY = 'native/core-upgrade-handoff.exe'
 # These are old entry programs/transaction runners, not common ABI, catalog, IO, or storage helpers.
 P5_RETIRED_ENTRIES = frozenset({'launcher.py','updater.py','updater_gui.py','update_runner.py',
                                 'update_recovery.py','core_update.py','core_update_transaction.py'})
@@ -210,7 +207,7 @@ def prepareAssets(args) -> dict:
 
 def prepareCrt(args) -> dict:
   profile, _pins = loadProfile(args.profile)
-  contract = loadContract(args.source_root.resolve())
+  contract = loadContract(args.source_root.resolve(), protocol4=False)
   declaration = loadRuntimeProfile(ROOT / profile['crt_profile'], contract)
   return prepareRuntime(args.output.resolve(), declaration, licenseFallback=args.crt_license_fallback)
 
@@ -415,27 +412,6 @@ def copyResources(source: Path, modules: Path, profile: dict) -> dict:
 
 def fileRecords(root: Path) -> list[dict]:
   return [{'path': name, **record} for name, record in scanFiles(root).items()]
-
-
-def buildCoreUpgradeHandoff(source: Path, core: Path, output: Path, reports: Path) -> None:
-  rejectLinks(source)
-  sourceSha = fileHash(source)
-  destination = core / CORE_HANDOFF_BINARY
-  intermediate = output / 'compiler-core-upgrade-handoff'
-  intermediate.mkdir()
-  executable, log = buildNativeExecutable(intermediate, source, destination.name,
-                                          'core-upgrade-handoff', ('bcrypt.lib', 'shell32.lib', 'user32.lib'),
-                                          compileOptions=('/utf-8',))
-  if fileHash(source) != sourceSha:
-    raise BuildConfigError('The Core handoff source changed during compilation')
-  executableSha = fileHash(executable)
-  copyFile(executable, destination)
-  if fileHash(destination) != executableSha:
-    raise BuildConfigError('The compiled Core handoff changed during collection')
-  loader.writeReport(reports / 'core-upgrade-handoff-build.json', {
-    'source': CORE_HANDOFF_SOURCE, 'source_sha256': sourceSha,
-    'runtime_file': CORE_HANDOFF_BINARY, 'runtime_file_sha256': executableSha,
-    'runtime_file_bytes': destination.stat().st_size, 'compile_log_sha256': fileHash(log)})
 
 
 def nativeDirectories(records: list[dict], *, modulePayload: bool = False) -> list[str]:
@@ -783,9 +759,7 @@ def buildCandidate(args) -> dict:
   reports = output / 'reports'
   reports.mkdir()
   result = {'status': 'FAIL', 'published': False, 'product_acceptance': 'NOT_RUN',
-            'gpu_hardware': 'NOT_RUN', 'scope': 'Protocol-4 modular candidate; no Release publication'}
-  if args.operation == 'build-sbs':
-    result['scope'] = 'Independent Protocol-5 candidate; no Release publication'
+            'gpu_hardware': 'NOT_RUN', 'scope': 'Independent Protocol-5 candidate; no Release publication'}
   try:
     if os.name != 'nt':
       raise BuildConfigError('Real modular product construction requires Windows')
@@ -795,16 +769,11 @@ def buildCandidate(args) -> dict:
       raise BuildConfigError('Application checkout must be clean, exact and include pinned submodules')
     if not packagerState['commit'] or packagerState['dirty']:
       raise BuildConfigError('Packager checkout must be clean and identify its exact commit')
-    if args.operation == 'build-sbs':
-      from vision_train_sbs_delivery import expectedPair, readNotes
-      expectedPair(sourceState, packagerState, args.expect_app_sha, args.expect_packager_sha)
-      args.bound_notes = readNotes(args.release_notes)
-    contract = loadContract(source, protocol4=args.operation != 'build-sbs')
+    from vision_train_sbs_delivery import expectedPair, readNotes
+    expectedPair(sourceState, packagerState, args.expect_app_sha, args.expect_packager_sha)
+    args.bound_notes = readNotes(args.release_notes)
+    contract = loadContract(source, protocol4=False)
     contract.stable_version(args.core_version)
-    minimum, maximum = args.core_version, args.max_core_version
-    if (args.operation != 'build-sbs'
-        and contract.stable_version(minimum) >= contract.stable_version(maximum)):
-      raise BuildConfigError('Core compatibility interval must be nonempty')
     profile, pins = loadProfile(args.profile)
     crtProfile = loadRuntimeProfile(ROOT / profile['crt_profile'], contract)
     vendor = readVendor(source, profile)
@@ -825,7 +794,7 @@ def buildCandidate(args) -> dict:
     seeds = pinnedSeeds(profile, pins)
     ownership = resolveOwnership(distributions, seeds, providers=profile['distribution_providers'],
       sourceRequirements={'feature.yolo': vendor['ultralytics']['requirements']},
-      includeConsumers=args.operation == 'build-sbs')
+      includeConsumers=True)
     for name in ownership['distribution_owners']:
       if distributions[name]['version'] != pins.get(name):
         raise BuildConfigError('Dependency closure contains an unpinned or changed version: ' + name)
@@ -844,11 +813,10 @@ def buildCandidate(args) -> dict:
     loader.writeReport(reports / 'ownership.json', ownership)
     loader.writeReport(reports / 'installed-file-ownership.json', inventory)
     core = output / 'layout/VisionWorkshop'
-    if args.operation == 'build-sbs':
-      from vision_train_sbs_build import coreSlot
-      core = core / 'versions' / coreSlot(args.core_version, args.build_id)
+    from vision_train_sbs_build import coreSlot
+    core = core / 'versions' / coreSlot(args.core_version, args.build_id)
     modules = output / 'module-staging'
-    applicationRoots = copyApplication(source, core, profile, p5=args.operation=='build-sbs')
+    applicationRoots = copyApplication(source, core, profile, p5=True)
     copyPreparedCoreResources(args.assets_root.resolve(), core, profile)
     branding = copyBranding(source, core, profile)
     loader.writeReport(reports / 'core-branding-source.json', branding)
@@ -875,155 +843,10 @@ def buildCandidate(args) -> dict:
       'msvcp_compatibility': contract.MSVCP140_COMPATIBILITY,
       'core_crt_profile_sha256': fileHash(ROOT / profile['crt_profile'])})
     lock['distributions']['ultralytics'] = sourcePackage
-    if args.operation == 'build-sbs':
-      from vision_train_sbs_build import finishCandidate
-      result.update(finishCandidate(args, output, reports, core, modules, source, sourceState,
-        packagerState, ownership, resources, profile, distributions, applicationRoots, sourcePackage,
-        lock, buildInfo, branding, crtRoot, crtProfile))
-      return result
-    # The existing P4 workflow is explicitly isolated from P5 transport and cannot enter its freeze path.
-    from vision_train_modular_archive import compressPackage
-    from vision_train_modular_index import INDEX_FILE, writeModuleIndex
-    from vision_train_modular_receipts import selectSourceStaging
-    from vision_train_modular_reuse import ModuleContentChanged, readReuseSource, copyVerifiedArchive, validateReuseCore
-    writeCanonical(core / contract.LOCK_FILE, lock, encoder=contract.canonical_json,
-                    maximumBytes=contract.MAX_METADATA)
-    handoffSource = source / CORE_HANDOFF_SOURCE
-    if args.core_upgrade_launcher and handoffSource.is_file():
-      buildCoreUpgradeHandoff(handoffSource, core, output, reports)
-    records = fileRecords(core)
-    build = {'app_sha': sourceState['commit'], 'packager_sha': packagerState['commit'],
-             'build_id': args.build_id}
-    preloads = [{'path': crtProfile['core_files'][name], 'sha256': crtProfile['files'][name]['sha256']}
-                 for name in crtProfile['preload_order']]
-    metadata = {
-      'protocol_version': contract.PROTOCOL_VERSION, 'module_api': contract.MODULE_API,
-      'type': 'visionworkshop-core', 'version': args.core_version,
-      'python': lock['python'], 'entrypoint': 'VisionWorkshop.exe', 'build': build,
-      'dependency_lock_sha256': fileHash(core / contract.LOCK_FILE),
-      'distributions': {name: distributions[name]['version'] for name, owner
-                        in ownership['distribution_owners'].items() if owner == 'core'},
-      'import_roots': sorted(set(applicationRoots) | {root for root, owner
-                             in ownership['import_owners'].items() if owner == 'core'}),
-      'catalog': makeCatalog(profile, ownership, distributions, resources, sourcePackage),
-      'python_paths': ['python', 'site-packages', 'python/X-AnyLabeling'],
-      'dll_dirs': nativeDirectories(records), 'preload_dlls': preloads,
-      'source_files': [record for record in records if record['path'].startswith('python/')
-                       and record['path'].endswith('.py')],
-      'runtime_files': [record for record in records if record['path'].startswith(
-        ('python/', 'site-packages/', 'native/'))],
-      'native_dlls': [record for record in records if record['path'].lower().endswith('.dll')],
-    }
-    admissionBootloader = None
-    if args.core_admission_bootloader:
-      path, digest = args.core_admission_bootloader
-      admissionBootloader = Path(path).absolute()
-      metadata['admission_bootloader_sha256'] = contract.sha256(digest)
-    upgradeLauncher = None
-    if args.core_upgrade_launcher:
-      path, digest = args.core_upgrade_launcher
-      if any(not (core / 'python' / name).is_file() for name in ('core_update.py', 'core_update_transaction.py')):
-        raise BuildConfigError('The fixed application source does not implement the stable Core upgrade entry')
-      upgradeLauncher = Path(path).absolute()
-      metadata['core_update_launcher_sha256'] = contract.sha256(digest)
-    contract.validate_core(metadata)
-    writeCanonical(core / contract.CORE_FILE, metadata, encoder=contract.canonical_json,
-                    maximumBytes=contract.MAX_METADATA)
-    archives = output / 'archives'
-    archives.mkdir()
-    reuse = (readReuseSource(args.reuse_root.resolve(), contract, set(metadata['catalog']))
-             if args.reuse_root else None)
-    if reuse:
-      validateReuseCore(reuse, metadata)
-    reusedArchives, reuseReports = {}, []
-    manifests, freshManifests = {}, {}
-    for name, declaration in metadata['catalog'].items():
-      root = modules / name
-      files = fileRecords(root / 'payload')
-      manifest = {
-        'protocol_version': contract.PROTOCOL_VERSION, 'module_api': contract.MODULE_API,
-        'type': 'visionworkshop-module', 'version': args.core_version, 'module_id': name,
-        'python': lock['python'], 'build': build,
-        'core_versions': {'min': minimum, 'max_exclusive': maximum},
-        'dependency_lock_sha256': metadata['dependency_lock_sha256'],
-        **{key: declaration[key] for key in ('kind', 'requires', 'distributions', 'import_roots')},
-        'python_paths': ['site-packages'] if declaration['distributions'] or declaration['import_roots'] else [],
-        'dll_dirs': nativeDirectories(files, modulePayload=True), 'resources': resources.get(name, {}),
-        'files': files, 'expanded_size': sum(record['size'] for record in files),
-      }
-      contract.validate_manifest(manifest, metadata)
-      writeCanonical(root / contract.MANIFEST_FILE, manifest, encoder=contract.canonical_json,
-                      maximumBytes=contract.MAX_METADATA)
-      freshManifests[name] = manifest
-      loader.writeReport(reports / 'fresh-module-manifests.json', freshManifests)
-      if reuse:
-        try:
-          selected, selection = selectSourceStaging(
-            reuse, name, root / 'payload', manifest, metadata, None, contract,
-            distributions, provenance, reports / 'module-reuse-receipts' / name)
-        except ModuleContentChanged as exc:
-          loader.writeReport(reports / ('module-reuse-selection-' + name + '.json'),
-                             {'status': 'REBUILD', 'module_id': name, 'reason': str(exc)})
-        else:
-          loader.writeReport(reports / ('module-reuse-selection-' + name + '.json'), selection)
-          destination = archives / Path(reuse['receipt']['modules'][name]['archive_path']).name
-          manifest = selected
-          reusedArchives[name], evidence = copyVerifiedArchive(reuse, name, manifest, metadata, destination)
-          evidence['staging_selection'] = selection
-          reuseReports.append(evidence)
-      manifests[name] = manifest
-    contract.validate_module_set(metadata, manifests)
-    loader.writeReport(reports / 'module-manifests.json', manifests)
-    loader.writeReport(reports / 'module-reuse-validation.json', {
-      'enabled': reuse is not None, 'files': reuseReports,
-      'source_receipt': reuse['receipt'] if reuse else None,
-      'scope': 'Original ZIP verification; the new Core and full EXE matrix are independent'})
-    buildFrozenCore(args.build_python.resolve(), buildInfo, core, metadata, output, reports,
-                     Path(branding['icon_source']), crtRoot, crtProfile,
-                     admissionBootloader=admissionBootloader, upgradeLauncher=upgradeLauncher)
-    records = fileRecords(core)
-    pythonFiles = [record for record in records if loader.isInterpreterFile(Path(record['path']))]
-    if {record['path'] for record in pythonFiles} != {'_internal/python312.dll', '_internal/python3.dll'}:
-      raise BuildConfigError('Core contains an unexpected second interpreter executable or DLL')
-    if fileHash(core / '_internal/python312.dll') != fileHash(selectedPython):
-      raise BuildConfigError('Core CPython DLL differs from the selected build Python')
-    nativeInventory = [record for record in records if record['path'].lower().endswith('.dll')]
-    # Check frozen stdlib DLLs too without changing the already embedded Core JSON.
-    contract.validate_module_set(dict(metadata, native_dlls=nativeInventory), manifests)
-    loader.writeReport(reports / 'core-native-inventory.json', {
-      'status': 'PASS', 'scope': 'All Core DLLs, including frozen _internal, against every module owner',
-      'files': nativeInventory})
-    loader.writeReport(reports / 'core-files.json', {'files': records})
-    result['core_archive'] = compressPackage(core, archives / ('VisionWorkshop-Core-' + args.core_version + '.zip'),
-                                             prefix='VisionWorkshop', maximumBytes=contract.MAX_ARCHIVE_BYTES)
-    result['module_archives'] = []
-    for name in contract.dependency_order(manifests):
-      artifact = (reusedArchives[name] if name in reusedArchives else
-                  compressPackage(modules / name, archives / (name + '-' + args.core_version + '.zip'),
-                                    maximumBytes=contract.MAX_ARCHIVE_BYTES))
-      result['module_archives'].append(dict(artifact, module_id=name,
-                                            manifest_sha256=contract.manifest_digest(manifests[name])))
-    packagedPath = reports / 'packaged-installed-distributions.json'
-    loader.writeReport(packagedPath, packagedInstalledInventory(
-      distributions, provenance, manifests, reuseReports, reuse['installed'] if reuse else None))
-    result['packaged_installed_distributions'] = {
-      'path': packagedPath.name, 'size': packagedPath.stat().st_size, 'sha256': fileHash(packagedPath)}
-    result['module_transfers'] = moduleTransfers(result['module_archives'], {
-      name: reuse['receipt']['modules'][name] for name in reusedArchives})
-    result.update(core=metadata, core_sha256=contract.manifest_digest(metadata),
-                  dependency_lock=lock,
-                  release_gate='NOT_QUALIFIED', compatibility_findings=lock['compatibility_findings'],
-                  core_bytes=sum(record['size'] for record in records),
-                  unique_python_files=pythonFiles, source=sourceState, vendor_sources=vendor,
-                  profile_sha256=fileHash(args.profile),
-                  readline_compatibility=readline,
-                  auxiliary_payload_compatibility=auxiliary,
-                  module_reuse={'enabled': reuse is not None, 'files': reuseReports},
-                  module_builds={name: manifest['build'] for name, manifest in manifests.items()},
-                  packager=packagerState, branding=branding)
-    result['module_index'] = writeModuleIndex(archives / INDEX_FILE, result, contract)
-    copyFile(archives / INDEX_FILE, reports / INDEX_FILE)
-    result['status'] = 'BUILT'
+    from vision_train_sbs_build import finishCandidate
+    result.update(finishCandidate(args, output, reports, core, modules, source, sourceState,
+      packagerState, ownership, resources, profile, distributions, applicationRoots, sourcePackage,
+      lock, buildInfo, branding, crtRoot, crtProfile))
     return result
   except Exception as error:
     result.update(error=str(error), traceback=traceback.format_exc())
@@ -1035,7 +858,7 @@ def buildCandidate(args) -> dict:
 
 def parseArgs(argv=None):
   parser = argparse.ArgumentParser(description=__doc__)
-  parser.add_argument('operation', choices=('prepare', 'crt', 'assets', 'build', 'build-sbs','revise-module'))
+  parser.add_argument('operation', choices=('prepare', 'crt', 'assets', 'build-sbs','revise-module'))
   parser.add_argument('--profile', type=Path, default=PROFILE)
   parser.add_argument('--source-root', type=Path)
   parser.add_argument('--assets-root', type=Path)
@@ -1046,14 +869,7 @@ def parseArgs(argv=None):
   parser.add_argument('--torch-install-report', type=Path)
   parser.add_argument('--crt-root', type=Path)
   parser.add_argument('--crt-license-fallback', type=Path, help='Optional byte-identical Microsoft notice, only if its official URL is unavailable')
-  parser.add_argument('--reuse-root', type=Path,
-                      help='Optional exact completed-run artifacts; absent means build every module ZIP')
-  parser.add_argument('--core-admission-bootloader', nargs=2, metavar=('RUNW.EXE', 'SHA256'),
-                      help='Build a guarded protocol-4 Core using a pinned local bootloader')
-  parser.add_argument('--core-upgrade-launcher', nargs=2, metavar=('LAUNCHER.EXE', 'SHA256'),
-                      help='Include the pinned stable upgrade and recovery entry for a guarded Core')
   parser.add_argument('--core-version', default='0.0.0')
-  parser.add_argument('--max-core-version', default='0.0.1')
   parser.add_argument('--build-id', default=time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()))
   parser.add_argument('--zstandard-wheel', type=Path, help='Pinned cp312-win_amd64 protocol-5 wheel')
   parser.add_argument('--release-revision', type=int, default=1)
@@ -1070,21 +886,15 @@ def parseArgs(argv=None):
   parser.add_argument('--payload-dir',type=Path)
   parser.add_argument('--payload-sha256',help='SHA-256 of the canonical sorted replacement file inventory')
   args = parser.parse_args(argv)
-  if args.core_admission_bootloader and args.operation != 'build':
-    parser.error('--core-admission-bootloader is only for a protocol-4 candidate build')
-  if args.core_upgrade_launcher and not args.core_admission_bootloader:
-    parser.error('--core-upgrade-launcher requires --core-admission-bootloader')
-  if args.operation in ('assets', 'build', 'build-sbs') and (args.source_root is None or args.assets_root is None):
+  if args.operation in ('assets', 'build-sbs') and (args.source_root is None or args.assets_root is None):
     parser.error('--source-root and an isolated --assets-root are required for assets/build')
   if args.operation == 'crt' and args.source_root is None:
     parser.error('--source-root is required to verify the shared CRT contract')
-  if args.operation in ('build', 'build-sbs') and (not args.install_report or any(getattr(args, field) is None
+  if args.operation == 'build-sbs' and (not args.install_report or any(getattr(args, field) is None
       for field in ('build_python', 'runtime_python', 'torch_install_report', 'crt_root'))):
     parser.error('build requires build/runtime Python, installation reports and the prepared official CRT')
   if args.operation == 'build-sbs' and (args.zstandard_wheel is None or args.release_revision < 1):
     parser.error('build-sbs requires its pinned --zstandard-wheel and a positive release revision')
-  if args.operation == 'build-sbs' and args.reuse_root:
-    parser.error('Use --previous-media for P5 sources, not a P4 update source')
   if args.operation in ('build-sbs','revise-module') and not all((args.source_root,args.release_notes,
       args.expect_app_sha,args.expect_packager_sha, args.release_revision>0)):
     parser.error('P5 requires --source-root, --expect-app-sha, --expect-packager-sha, --release-notes and a positive revision')
@@ -1102,7 +912,7 @@ def main(argv=None) -> int:
     print(json.dumps({'operation':args.operation,'status':result['status'],'output':str(args.output)}), flush=True)
     return 0
   operations = {'prepare': prepareInputs, 'crt': prepareCrt, 'assets': prepareAssets,
-                'build': buildCandidate, 'build-sbs': buildCandidate}
+                'build-sbs': buildCandidate}
   result = operations[args.operation](args)
   print(json.dumps({'operation': args.operation, 'status': result.get('status', 'PREPARED'),
                     'output': str(args.output)}, ensure_ascii=False), flush=True)

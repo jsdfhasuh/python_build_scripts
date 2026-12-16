@@ -1,6 +1,5 @@
 """Prepare immutable Vision Train CI requests and stage public protocol assets."""
 
-import argparse
 import ast
 import json
 import os
@@ -396,34 +395,5 @@ def stageAssets(output: Path, destination: Path, *, expectedCount: int | None = 
   writeJsonNew(destination / 'build-summary.json', summary)
 
 
-def main() -> int:
-  parser = argparse.ArgumentParser(description=__doc__)
-  parser.add_argument('action', choices=('prepare', 'build', 'stage'))
-  parser.add_argument('--state', type=Path, required=True)
-  parser.add_argument('--source-root', type=Path)
-  parser.add_argument('--output', type=Path)
-  parser.add_argument('--destination', type=Path)
-  args = parser.parse_args()
-  try:
-    if args.action == 'prepare':
-      if not args.source_root or not args.output:
-        parser.error('prepare requires --source-root and --output')
-      prepareRequest(json.loads(os.environ['RELEASE_INPUTS_JSON']),
-                     args.source_root, args.state, args.output)
-    elif args.action == 'build':
-      executeRequest(args.state / 'request.json')
-    else:
-      if not args.destination:
-        parser.error('stage requires --destination')
-      request = json.loads((args.state / 'request.json').read_text(encoding='utf-8'))
-      stageAssets(Path(request['output']), args.destination,
-                  expectedCount=request['expected_asset_count'])
-    return 0
-  except (BuildConfigError, OSError, ValueError, KeyError, SyntaxError,
-          subprocess.TimeoutExpired) as exc:
-    print(f'Actions release failed: {exc}', file=sys.stderr)
-    return 1
-
-
 if __name__ == '__main__':
-  raise SystemExit(main())
+  raise SystemExit('Retired. Use the VisionWorkshop P5 workflow: visionworkshop-p5-stable.yml')

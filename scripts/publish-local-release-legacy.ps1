@@ -1,5 +1,5 @@
 param(
-  [string]$Target = 'emo-vision-train',
+  [string]$Target = '',
   [Parameter(Mandatory = $true)]
   [string]$ReleaseTag,
   [string]$ReleaseRepo = '',
@@ -18,6 +18,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($Target) -or $Target -eq 'emo-vision-train') {
+  throw 'Specify another product. VisionWorkshop uses P5: scripts/release_wizard_emo_vision_train.py'
+}
 if ($Target -eq 'emo-master-runtime' -and -not $Publish) { $BuildOnly = $true }
 if ($Publish -and $BuildOnly) { throw 'Publish and BuildOnly cannot be combined' }
 if ($Target -eq 'emo-master-runtime' -and -not $BuildOnly -and

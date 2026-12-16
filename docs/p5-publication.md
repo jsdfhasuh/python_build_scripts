@@ -17,7 +17,10 @@
 
    若有兼容历史分片，在预检和后续正式命令都传相同的 `--history D:\review\historical-release-manifest.json`（可多次）。只有固定仓库的公开 release ID、标签、asset ID、文件名、大小和 SHA-256 全部符合时才免传；原片已不存在时用已验证的本地原件补传。若同一 ID 的内容变了，停止而不是掩盖变化。离线原件始终完整保留。
 
-4. **仅在发布人已审核 pin 与候选，并获得本次公开授权后**，使用相同参数，把 `--write-pin <文件>` 改为 `--publish --approved-pin <已审核文件> --output <新的隔离输出目录>`。需要能向官方发布仓写入的既有 `gh` 登录。程序只向一个新草稿写入：实际分片 → 使用真实 ID 的重封根包及必要引导脚本，连同独立下载器 → 外部发行/离线清单和校验和。公开前复核完整资产、历史引用、大小、内容和同键竞争；仅公开该草稿一次，再用匿名公开入口核对清单。不会删除或覆盖任何现有 Release/asset。
+4. **Stable 只使用 .github/workflows/visionworkshop-p5-stable.yml。** 在有正式授权时核对该版固定标签、历史来源、对应版本说明、来源 SHA 和实际分片；现存工作流锁定已交付版本，不能按旧标签重发。后续发行先按仓库规则确认并更新相应版本锁。
+   - stage：由指定应用和打包仓提交构建并核验；先写预检 pin，凭审核输入创建一个草稿。依次核对实际分片、历史 ID、根包、必要引导脚本、下载器、外部清单、大小和哈希；保存封存回执供复核。尚未发布。
+   - 独立复核成功的 stage run、两个 SHA、候选与历史来源、草稿 ID、回执 SHA-256。确认仍为相同打包提交。
+   - publish-reviewed：只公开已审核的同一草稿，复核引用及公开入口。错误 SHA、不同草稿或回执、缺失/损坏分片或实际资产超限都应停止。本地向导只接受 --write-pin。单独的 --publish 仅适用于另获授权的 P5 Preview（scripts/publish_visionworkshop.py），不得用于 Stable。
 5. 任一步异常即停止，不自动续发。报错中的阶段与 release ID 指明应人工核实什么；“公开结果未确认”不是“仍为草稿”。已公开只允许读取核对，不得重发。若确认为失败草稿，由发布人单独处理后，才可从完整预检输入重新执行。
 
-Windows 10/11 下载器使用方法见[独立下载器说明](../scripts/visionworkshop-downloader/README.md)。受控仓库/PowerShell 测试不是公开发行、用户公网网络或无 Python 空机的验收。现有专项 CI 只做测试；本功能不增加自动生产发布触发。
+Windows 10/11 下载器使用方法见[独立下载器说明](../scripts/visionworkshop-downloader/README.md)。受控仓库/PowerShell 测试不是公开发行、用户公网网络或无 Python 空机的验收。预检 CI 只做测试，不自动触发正式发布。

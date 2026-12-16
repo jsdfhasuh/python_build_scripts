@@ -588,7 +588,6 @@ def main() -> int:
     parser = argparse.ArgumentParser(description='JSON-driven PyInstaller builder')
     parser.add_argument(
         '--config',
-        default='configs/emo-vision-train.json',
         help='Path to JSON config',
     )
     parser.add_argument(
@@ -606,6 +605,8 @@ def main() -> int:
     parser.add_argument('--program-name', help='Program filename without .exe')
     parser.add_argument('--icon-path', help='ICO path, relative to packager root')
     args = parser.parse_args()
+    if not args.config or Path(args.config).resolve() == Path(__file__).resolve().parent / 'configs/emo-vision-train.json':
+        parser.error('Specify a product config. VisionWorkshop uses P5: scripts/release_wizard_emo_vision_train.py')
 
     try:
         if any(value is not None for value in (

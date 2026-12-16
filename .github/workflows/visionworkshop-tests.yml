@@ -1,4 +1,4 @@
-name: VisionWorkshop portable tests
+name: VisionWorkshop P5 and compatibility tests
 
 on:
   push:

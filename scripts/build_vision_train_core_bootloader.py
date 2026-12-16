@@ -1,6 +1,5 @@
 """Build the guarded Windows bootloader from the pinned PyInstaller source archive."""
 
-import argparse
 import json
 import hashlib
 import re
@@ -120,15 +119,5 @@ def build(sourceArchive: Path, output: Path, baseline: Path | None = None) -> di
   return receipt
 
 
-def main() -> None:
-  parser = argparse.ArgumentParser(description=__doc__)
-  parser.add_argument('--source-archive', type=Path, required=True)
-  parser.add_argument('--output', type=Path, required=True)
-  parser.add_argument('--baseline-admission-root', type=Path)
-  args = parser.parse_args()
-  print(json.dumps(build(args.source_archive.absolute(), args.output.absolute(), args.baseline_admission_root)),
-        flush=True)
-
-
 if __name__ == '__main__':
-  main()
+  raise SystemExit('This protocol-4 bootloader is retired. P5 uses build-sbs.')

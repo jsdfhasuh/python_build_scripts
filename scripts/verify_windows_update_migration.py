@@ -23,6 +23,7 @@ from build_records import gitCommit
 from build_records import readJsonObject
 from build_records import rejectLinks
 from console_utils import configureConsole
+from verify_windows_portable import buildFixture
 from verify_windows_portable import run
 from verify_windows_portable import verifyIcon
 
@@ -132,10 +133,9 @@ def main() -> int:
     }), encoding='utf-8')
     output = root / 'output'
     print('Building tiny application, branded updater and legacy launchers...', flush=True)
-    run([sys.executable, '-X', 'utf8', str(ROOT / 'scripts/publish_visionworkshop.py'),
-         '--config', str(config), '--source-root', str(source), '--release-tag', 'v0.0.0-migration',
+    buildFixture(['--config', str(config), '--source-root', str(source), '--release-tag', 'v0.0.0-migration',
          '--branding-profile', str(ROOT / 'profiles/visionworkshop.json'),
-         '--build-only', '--output-directory', str(output)], cwd=ROOT)
+         '--build-only', '--output-directory', str(output)])
     summary = readJsonObject(output / 'build-summary.json')
     package = output / summary['asset_name']
     unpacked = root / 'unpacked'

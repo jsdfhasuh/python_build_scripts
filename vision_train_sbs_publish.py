@@ -445,7 +445,7 @@ def main(argv):
   p.add_argument('--history', action='append', default=[], type=Path)
   action = p.add_mutually_exclusive_group(required=True)
   action.add_argument('--write-pin', type=Path, help='Local preflight only; never contacts GitHub')
-  action.add_argument('--publish', action='store_true', help='Create and publish one new draft')
+  action.add_argument('--publish', action='store_true', help='Preview only; Stable requires stage and reviewed publication')
   action.add_argument('--stage-draft', action='store_true', help='Seal one new Stable draft without publishing')
   action.add_argument('--publish-reviewed-draft', type=int, metavar='RELEASE_ID', help='Publish only a previously sealed, reviewed Stable draft')
   p.add_argument('--sealed-receipt', type=Path)
@@ -453,6 +453,9 @@ def main(argv):
   p.add_argument('--approved-pin', type=Path)
   p.add_argument('--output', type=Path)
   args = p.parse_args(argv)
+  if args.publish:
+    key = releaseKey(args.tag)
+    demand(key and key[0] == 'preview', 'Stable requires stage and publish-reviewed via visionworkshop-p5-stable.yml')
   if args.publish_reviewed_draft is not None:
     demand(args.sealed_receipt and args.receipt_sha256 and not (args.candidate or args.downloader or
            args.history or args.output or args.approved_pin), 'Use only reviewed draft ID, tag, sealed receipt and its digest')

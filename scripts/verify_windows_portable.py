@@ -27,6 +27,16 @@ from scripts.build_windows_native import verifyIconData
 from vision_train_sbs_build import verifyBaselineIcons
 
 
+def buildFixture(arguments):
+  # This historical compatibility check creates only isolated, non-publishing fixtures.
+  from portable_release import makeParser, runRelease
+  opts = makeParser().parse_args(arguments)
+  if not opts.build_only or not opts.config:
+    raise ValueError('An isolated build-only fixture is required')
+  opts.config = Path(opts.config)
+  runRelease(opts)
+
+
 def run(command: list[str], *, cwd: Path | None = None, timeout: int = 600) -> str:
   result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, encoding='utf-8',
                           errors='replace', check=False, timeout=timeout)
@@ -130,8 +140,7 @@ def main() -> int:
       run(['git', '-C', str(source), 'commit', '--allow-empty', '-m', f'fixture {index}'])
       before = set((ROOT / 'build/branding').rglob('build-record.json'))
       output = root / f'output-{index}'
-      arguments = [sys.executable, '-X', 'utf8', str(ROOT / 'scripts/publish_visionworkshop.py'),
-                   '--config', str(config), '--source-root', str(source),
+      arguments = ['--config', str(config), '--source-root', str(source),
                    '--release-tag', f'v0.0.{index}', '--build-only',
                    '--output-directory', str(output)]
       if png is not None:
@@ -139,7 +148,7 @@ def main() -> int:
       if index == 0:
         arguments += ['--branding-profile', str(profile)]
       print(f'Building fixture {index}: {name}', flush=True)
-      run(arguments, cwd=ROOT)
+      buildFixture(arguments)
       created = set((ROOT / 'build/branding').rglob('build-record.json')) - before
       if len(created) != 1:
         raise RuntimeError('Expected exactly one new build record')
@@ -169,7 +178,7 @@ def main() -> int:
       reuseArguments = arguments.copy()
       reuseArguments[reuseArguments.index('--output-directory') + 1] = str(root / f'reused-{index}')
       reuseArguments += ['--skip-build', '--build-record-path', str(recordPath)]
-      run(reuseArguments, cwd=ROOT)
+      buildFixture(reuseArguments)
       if (set((ROOT / 'build/branding').rglob('build-record.json')) - before) != {recordPath}:
         raise RuntimeError('SkipBuild unexpectedly created another build record')
       evidence['cases'].append({

@@ -7,21 +7,18 @@ Do not modify the application code that is referenced by target configs.
 
 ## Build / Lint / Test Commands
 Tests use standard-library unittest; no separate lint framework is configured.
-Unit tests use Pillow and PyYAML, without Torch or Qt. Windows fixture acceptance also uses
+Unit tests use Pillow, PyYAML and zstandard==0.25.0, without Torch or Qt. Windows fixture acceptance also uses
 PyInstaller and pefile in a separate test environment.
 
 ### Build
-- Build: `python build.py`
-- Dry run (print PyInstaller command only): `python build.py --dry-run`
-- Clean build artifacts: `python build.py --clean`
-- Write spec to custom directory: `python build.py --specpath <dir>`
-- Local Release fallback: `.\scripts\publish-local-release.ps1 -Target emo-vision-train -ReleaseTag v1.2.3 -SourceRoot D:\training_platform`
+- VisionWorkshop: python scripts/release_wizard_emo_vision_train.py (local P5 build and validation).
+- Guided CLI: python scripts/build_vision_train_modular.py build-sbs --help
+- Local only: python scripts/release_wizard_emo_vision_train.py validate --candidate <path>
+- Other products: python build.py --config <target.json> [--dry-run | --clean] [--specpath <dir>]
 - Emo Master artifacts: `.\scripts\publish-local-release.ps1 -Target emo-master -ReleaseTag v0.6.0 -SourceRoot <emo_master> -BuildOnly -OutputDirectory <dir>`
-- Vision Train wizard: `python scripts\release_wizard_emo_vision_train.py`
 - Emo Master wizard: `python scripts\release_wizard_emo_master.py`
 
-For local validation of external source targets, set `SOURCE_ROOT` first. Example:
-`$env:SOURCE_ROOT='D:\training_platform'; $env:RELEASE_TAG='v0.0.0-local'; python build.py --config configs\emo-vision-train.json --dry-run`
+For other products set SOURCE_ROOT to the corresponding checkout and supply its explicit config.
 
 ### Single Test
 - Full unit/CLI suite: `python -m unittest discover -s tests -v`
@@ -29,9 +26,8 @@ For local validation of external source targets, set `SOURCE_ROOT` first. Exampl
 - Tests use fixtures and mocked compilers, not real Windows EXEs or a production Release.
 - Minimal validation:
   - `python -m py_compile build.py`
-  - `python build.py --config configs\emo-vision-train.json --dry-run` with `SOURCE_ROOT` set
-  - `python build.py --config configs\emo-master.json --dry-run` with `SOURCE_ROOT` set
-  - `python build.py`
+  - verify the affected P5 contracts and Windows offline downloader tests
+  - python build.py --config configs/emo-master.json --dry-run with SOURCE_ROOT set when applicable
 
 ## Configuration
 `configs/*.json` fields used by `build.py`:
@@ -55,23 +51,22 @@ For local validation of external source targets, set `SOURCE_ROOT` first. Exampl
 - `extra_args`: raw PyInstaller args
 - `installer`: optional Inno Setup configuration and installer smoke-test settings
 
-## VisionWorkshop Opt-in Portable Branding
-- Usage: `docs/visionworkshop-branding.md`; review: `docs/evidence/visionworkshop-branding-review.md`.
-- The new CLI is `python scripts/publish_visionworkshop.py`; no publication without `--publish`.
-- `build.py` supports directory-only branding; the shared portable CLI adds ZIP and build records.
-- Select a profile explicitly. Never write overlays back to target JSON or silently reuse dist.
-- Private build records are not public artifacts. Verify configuration, source, tools and files.
-- VisionWorkshop requires protocol 3 and the fixed launcher/app layout. Product and power-loss acceptance is advisory: missing or incomplete evidence must not block building or publication, and must never be reported as passed. Supplied reports still require exact build identity and evidence hashes. Runtime updates are NOT disabled.
-- The production ICO is not included. Test fixture icons are not product branding assets.
-- Keep configs, existing runtime hooks, installer code and dependency versions unchanged.
-- The PowerShell publisher remains `publish-local-release-legacy.ps1`; Emo Master publication
-  adds fail-closed source/tag/asset guards. Other legacy targets retain their existing behavior.
-  The public wrapper routes only portable requests; master and old defaults keep their old logic.
-- New workflows are `visionworkshop-portable.yml` and `visionworkshop-tests.yml`.
-  Cross-repository callers must supply packager_ref; do not infer it from a source-repository SHA.
-- Run `python -m unittest discover -s tests -v`. On Windows also run
-  `python scripts/verify_windows_portable.py` for real fixture compilation and EXE checks.
-- Fixture success is not product GUI/GPU/hardware/update acceptance. Record skipped/not-run checks honestly.
+## VisionWorkshop P5 only
+- Read docs/p5-build.md and docs/p5-publication.md. The dedicated wizard defaults to a local
+  build-sbs, not a full ZIP. Confirm the two exact clean Git revisions, CPython and dependency
+  locks, prepared assets, CRT and actual UTF-8 release notes. Validate the original candidate
+  with its full reports, media and layout. A local run never grants permission to publish.
+- Preserve the P5 root, entry, ABI, module provenance, ordered parts, size, checksum and receipt
+  checks. The old full ZIP and its size are not P5 gates. Never remove an older referenced asset.
+- Stable only via visionworkshop-p5-stable.yml: stage, independent review of the sealed receipt,
+  publish-reviewed. No direct Stable publish, no edits to an existing release and no fallback
+  to generic Windows builds. Keep diagnostic fixtures separate from product acceptance.
+- Keep other products on their explicit config and original guarded release path. Do not reuse
+  a retired target's local defaults. Cross-repository callers must supply the packager ref.
+- A fresh install or legacy migration uses a new directory. Preserve online updates, offline
+  imports, repair and rollback. Never claim real installation or hardware checks from fixtures.
+- Run targeted P5 build/validation, delivery, preflight and wizard checks; run the Windows
+  downloader fixtures when changing transfers. Keep the full suite in the existing CI.
 
 ## Code Style
 Follow these rules when editing Python in this repository.

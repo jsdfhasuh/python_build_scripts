@@ -4,9 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: Build target config name
+        description: Config name for other products (VisionWorkshop uses the separate P5 workflow)
         required: true
-        default: emo-vision-train
         type: string
       source_ref:
         description: Source branch, tag, or commit
@@ -18,7 +17,7 @@ on:
         default: ''
         type: string
       release_tag:
-        description: Release tag (Vision Train may leave blank to read source version)
+        description: Release tag
         required: false
         type: string
       release_repo:
@@ -32,7 +31,7 @@ on:
         default: ''
         type: string
       publish_release:
-        description: Publish assets - true publishes; auto builds Vision Train and Runtime only
+        description: Publish assets - true publishes; auto builds Runtime without publishing
         required: true
         default: auto
         type: choice
@@ -41,26 +40,6 @@ on:
         description: Packager revision (blank uses the selected workflow SHA; required across repositories)
         default: ''
         type: string
-      delta_base_tag:
-        description: Vision Train baseline - auto, none, or an older official Release tag
-        default: auto
-        type: string
-      release_title:
-        description: Optional Vision Train release title
-        default: ''
-        type: string
-      notes:
-        description: Optional Vision Train short release description
-        default: ''
-        type: string
-      mandatory:
-        description: Unsupported by Vision Train protocol 3 - must remain false
-        default: false
-        type: boolean
-      changelog_all:
-        description: Vision Train notes from all source history
-        default: false
-        type: boolean
   workflow_call:
     inputs:
       target:
@@ -92,21 +71,6 @@ on:
       packager_ref:
         default: ''
         type: string
-      delta_base_tag:
-        default: auto
-        type: string
-      release_title:
-        default: ''
-        type: string
-      notes:
-        default: ''
-        type: string
-      mandatory:
-        default: false
-        type: boolean
-      changelog_all:
-        default: false
-        type: boolean
     secrets:
       SOURCE_REPO_TOKEN:
         required: false
@@ -115,7 +79,7 @@ on:
     outputs:
       artifact_name:
         description: Name of the uploaded Windows release artifact
-        value: ${{ jobs.vision_train.outputs.artifact_name || jobs.build.outputs.artifact_name }}
+        value: ${{ jobs.build.outputs.artifact_name }}
       source_sha:
         description: Resolved Runtime source commit
         value: ${{ jobs.build.outputs.source_sha }}
@@ -127,28 +91,15 @@ permissions:
   contents: read
 
 jobs:
-  vision_train:
+  retired_visionworkshop:
     if: inputs.target == 'emo-vision-train'
-    uses: ./.github/workflows/visionworkshop-portable.yml
-    permissions:
-      contents: read
-    with:
-      source_ref: ${{ inputs.source_ref }}
-      release_tag: ${{ inputs.release_tag }}
-      branding_profile: profiles/visionworkshop.json
-      packager_ref: ${{ inputs.packager_ref }}
-      publish_release: ${{ inputs.publish_release == true || inputs.publish_release == 'true' }}
-      release_repo: ${{ inputs.release_repo }}
-      delta_base_tag: ${{ inputs.delta_base_tag }}
-      previous_source_ref: ${{ inputs.previous_source_ref }}
-      release_title: ${{ inputs.release_title }}
-      notes: ${{ inputs.notes }}
-      mandatory: ${{ inputs.mandatory }}
-      release_body_path: ${{ inputs.release_body_path }}
-      changelog_all: ${{ inputs.changelog_all }}
-    secrets:
-      SOURCE_REPO_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
-      RELEASE_REPO_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Redirect retired full builds
+        run: |
+          echo '::error::VisionWorkshop uses P5 only. Use visionworkshop-p5-stable.yml for a reviewed release.'
+          exit 1
+
   build:
     if: inputs.target != 'emo-vision-train'
     name: Build ${{ inputs.target }} for Windows

@@ -145,7 +145,8 @@ def getTargets(repoRoot: Path) -> list[str]:
   configDir = repoRoot / 'configs'
   targets = []
   for configPath in sorted(configDir.glob('*.json')):
-    targets.append(configPath.stem)
+    if configPath.stem.casefold() != 'emo-vision-train':
+      targets.append(configPath.stem)
   return targets
 
 
@@ -420,19 +421,15 @@ def getDefaultTarget(targets: list[str], state: dict[str, str]) -> str:
   stateTarget = state.get('target', '')
   if stateTarget in targets:
     return stateTarget
-  if 'emo-vision-train' in targets:
-    return 'emo-vision-train'
-  return targets[0]
+  return ''
 
 
 def chooseTarget(targets: list[str], defaultTarget: str) -> str:
-  if len(targets) == 1:
-    print(f'打包目标：{targets[0]}')
-    return targets[0]
-
   choices = [(str(index + 1), target) for index, target in enumerate(targets)]
-  defaultKey = str(targets.index(defaultTarget) + 1)
-  selectedKey = promptChoice('请选择打包目标', choices, defaultKey)
+  defaultKey = str(targets.index(defaultTarget) + 1) if defaultTarget in targets else ''
+  selectedKey = promptChoice('请选择打包目标（VisionWorkshop 请用 P5 专用向导）', choices, defaultKey)
+  if not selectedKey:
+    raise SystemExit('未选择产品，没有构建或发布。')
   return targets[int(selectedKey) - 1]
 
 
@@ -702,6 +699,8 @@ def main(
     print(f'打包目标：{target}')
   else:
     target = chooseTarget(targets, getDefaultTarget(targets, state))
+  if state.get('target') == 'emo-vision-train':
+    state = {}  # An old product's saved repository and source must not follow the new target.
   config = loadConfig(repoRoot / 'configs' / f'{target}.json')
   sourceRepo = getConfigString(config, 'source_repo')
   releaseRepoDefault = (

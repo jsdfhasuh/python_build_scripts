@@ -10,9 +10,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $ReleaseRepo = 'jsdfhasuh/emo-vision-train-release'
 $P5TagPattern = '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-preview\.([1-9]\d*))?-r([1-9]\d*)$'
-$TagPattern = '^v\d+\.\d+\.\d+(?:-preview\.[1-9]\d*)?(?:-r[1-9]\d*)?$'
-$MetadataNames = @('module-index.json', 'SHA256SUMS.txt',
-    'visionworkshop-modular-release-identity.json', 'INSTALL.md')
+$CacheFolderPattern = '^v\d+\.\d+\.\d+(?:-preview\.[1-9]\d*)?(?:-r[1-9]\d*)?$'
 
 function Get-ReleaseJson([string]$Path) {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -21,15 +19,9 @@ function Get-ReleaseJson([string]$Path) {
 }
 
 function Test-ModularRelease($Release) {
-    if ($Release.draft -ne $false -or $Release.tag_name -notmatch $TagPattern) { return $false }
-    if ([bool]$Release.prerelease -ne ($Release.tag_name -match '-preview\.')) { return $false }
-    # The selected P5 release loads and verifies the paginated asset list by release ID.
-    if ($Release.tag_name -cmatch $P5TagPattern) { return [long]$Release.id -gt 0 }
-    $names = @($Release.assets | ForEach-Object { $_.name })
-    foreach ($name in $MetadataNames) {
-        if ($names -notcontains $name) { return $false }
-    }
-    return $true
+    if ($Release.draft -ne $false -or $Release.tag_name -cnotmatch $P5TagPattern) { return $false }
+    if ([bool]$Release.prerelease -ne ($Release.tag_name -cmatch '-preview\.')) { return $false }
+    return [long]$Release.id -gt 0
 }
 
 function Get-SelectableReleases {
@@ -41,7 +33,7 @@ function Get-SelectableReleases {
     }
     $releases | Sort-Object -Property @{Expression = { [version]($_.tag_name -replace '^v','' -replace '[-].*$','') }; Descending = $true},
         @{Expression = { if ($_.prerelease) { 0 } else { 1 } }; Descending = $true},
-        @{Expression = { if ($_.tag_name -match '-r([1-9]\d*)$') { [long]$Matches[1] } elseif ($_.tag_name -match '-preview\.([1-9]\d*)$') { [long]$Matches[1] } else { 1 } }; Descending = $true}
+        @{Expression = { [long]($_.tag_name -replace '^.*-r','') }; Descending = $true}
 }
 
 function Format-Bytes([long]$Bytes) {
@@ -69,15 +61,6 @@ function Get-AssetDescriptor($Asset) {
     [pscustomobject]@{name=[string]$Asset.name; bytes=[long]$Asset.size; sha256=$Asset.digest.Substring(7)}
 }
 
-function Get-AssetMap($Release) {
-    $map = @{}
-    foreach ($asset in $Release.assets) {
-        if ($map.ContainsKey($asset.name)) { throw "Duplicate release asset: $($asset.name)" }
-        $map[$asset.name] = Get-AssetDescriptor $asset
-    }
-    return $map
-}
-
 function Get-Checksums([string]$Path) {
     $sums = @{}
     foreach ($line in (Get-Content -LiteralPath $Path -Encoding UTF8)) {
@@ -88,44 +71,6 @@ function Get-Checksums([string]$Path) {
         $sums[$name] = $hash
     }
     return $sums
-}
-
-function Get-ReleaseArchives($Release, $Index, $Identity, $Assets, $Checksums) {
-    $channel = if ($Release.prerelease) { 'preview' } else { 'stable' }
-    $qualification = if ($Release.prerelease) { 'NOT_QUALIFIED' } else { 'QUALIFIED' }
-    $version = ($Release.tag_name -replace '^v','') -replace '-preview\.\d+$',''
-    if ($Index.type -ne 'visionworkshop-module-index' -or $Index.schema_version -ne 1 -or
-        $Index.protocol_version -ne 4 -or $Index.module_api -ne 1 -or
-        $Index.python.abi -ne 'cp312' -or $Index.python.platform -ne 'win_amd64' -or
-        $Index.core.version -ne $version -or $Index.qualification.release -ne $qualification -or
-        $Identity.schema_version -ne 1 -or $Identity.product -ne 'VisionWorkshop' -or
-        $Identity.release_tag -ne $Release.tag_name -or $Identity.release_channel -ne $channel -or
-        $Identity.core_version -ne $version -or $Identity.release_qualification -ne $qualification -or
-        $Identity.build_id -ne $Index.build.build_id -or
-        $Identity.application_commit -ne $Index.build.app_sha -or
-        $Identity.builder_commit -ne $Index.build.packager_sha) {
-        throw 'Release identity, protocol, Windows ABI or channel mismatch'
-    }
-    if ($Release.prerelease) {
-        $preview = $Release.tag_name -replace '^.*-preview\.',''
-        if ($Index.build.build_id -ne ($version + '+preview' + $preview)) { throw 'Preview build identity mismatch' }
-    } elseif ($Index.build.build_id -match '\+preview\d+$') { throw 'Preview build is not Stable' }
-    $archives = @($Index.core.archive) + @($Index.modules | ForEach-Object { $_.archive })
-    if ($archives.Count -lt 2 -or $Index.asset_count -ne $archives.Count) { throw 'Incomplete archive index' }
-    $seen = @{}; $total = 0L
-    foreach ($archive in $archives) {
-        $name = [string]$archive.name
-        if ($name -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]{0,195}\.zip$' -or $seen.ContainsKey($name) -or
-            -not $Assets.ContainsKey($name) -or $archive.sha256 -cnotmatch '^[a-f0-9]{64}$' -or
-            [long]$archive.bytes -le 0 -or $Assets[$name].bytes -ne [long]$archive.bytes -or
-            $Assets[$name].sha256 -cne $archive.sha256 -or $Checksums[$name] -cne $archive.sha256) {
-            throw "Archive metadata mismatch: $name"
-        }
-        $seen[$name] = $true
-        $total += [long]$archive.bytes
-    }
-    if ($total -ne [long]$Index.total_archive_bytes) { throw 'Archive total size mismatch' }
-    return $archives
 }
 
 function Invoke-Transfer([string]$Url, [string]$Part, [bool]$ApiAsset = $false) {
@@ -186,7 +131,7 @@ function Save-ReleaseFile([string]$ReleaseTag, [string]$Target, $Descriptor, [st
 
 function Get-PackagePlan([string]$Root, [string]$Target, $Archives) {
     $sources = @($Root) + @(Get-ChildItem -LiteralPath $Root -Directory |
-        Where-Object { $_.Name -match $TagPattern -and $_.FullName -ne $Target } |
+        Where-Object { $_.Name -match $CacheFolderPattern -and $_.FullName -ne $Target } |
         ForEach-Object { $_.FullName })
     foreach ($archive in $Archives) {
         if (Test-VerifiedFile (Join-Path $Target $archive.name) $archive) {
@@ -332,9 +277,9 @@ function Invoke-P5Downloader($Release, [string]$Root, [string]$Target) {
 function Invoke-Downloader {
     Write-Host 'Vision Workshop Downloader - standalone Windows offline packages' -ForegroundColor Cyan
     if ($Tag) {
-        if ($Tag -notmatch $TagPattern) { throw 'Use an exact modular release tag, e.g. v1.0.44-preview.1' }
+        if ($Tag -cnotmatch $P5TagPattern) { throw 'Use a P5 tag including its revision, e.g. v1.1.3-r1' }
         $release = Get-ReleaseJson "/releases/tags/$Tag"
-        if ($release.tag_name -ne $Tag -or -not (Test-ModularRelease $release)) { throw 'Not a published modular Release' }
+        if ($release.tag_name -cne $Tag -or -not (Test-ModularRelease $release)) { throw 'Not a published modular Release' }
     } else {
         $available = @(Get-SelectableReleases)
         if ($available.Count -eq 0) { throw 'No published VisionWorkshop releases found' }
@@ -364,39 +309,7 @@ function Invoke-Downloader {
     New-Item -ItemType Directory -Force -Path $target | Out-Null
     Write-Host "Selected: $($release.tag_name)"
     Write-Host "Destination: $target"
-    if ($release.tag_name -cmatch $P5TagPattern) {
-        Invoke-P5Downloader $release $root $target
-        return
-    }
-    $assets = Get-AssetMap $release
-    $sumsName = 'SHA256SUMS.txt'
-    Save-ReleaseFile $release.tag_name $target $assets[$sumsName]
-    $sums = Get-Checksums (Join-Path $target $sumsName)
-    foreach ($name in ($MetadataNames | Where-Object { $_ -ne $sumsName })) {
-        if ($sums[$name] -cne $assets[$name].sha256) { throw "Metadata checksum mismatch: $name" }
-        Save-ReleaseFile $release.tag_name $target $assets[$name]
-    }
-    $index = Get-Content -LiteralPath (Join-Path $target 'module-index.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    $identity = Get-Content -LiteralPath (Join-Path $target 'visionworkshop-modular-release-identity.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    $archives = @(Get-ReleaseArchives $release $index $identity $assets $sums)
-    $plan = @(Get-PackagePlan $root $target $archives)
-    $needed = 0L; $reused = 0L
-    foreach ($entry in $plan) {
-        Write-Host ('{0,-9} {1,12}  {2}' -f $entry.Action,(Format-Bytes $entry.Archive.bytes),$entry.Archive.name)
-        if ($entry.Action -eq 'Download') { $needed += [long]$entry.Archive.bytes }
-        else { $reused += [long]$entry.Archive.bytes }
-    }
-    Write-Host ("Archives: {0}; locally available: {1}; download upper bound before resume: {2}" -f $plan.Count,(Format-Bytes $reused),(Format-Bytes $needed))
-    if ($PlanOnly) { return }
-    if (-not $Yes -and (Read-Host 'Prepare complete offline package? [Y/n]') -match '^(n|no)$') { return }
-    for ($i = 0; $i -lt $plan.Count; $i++) {
-        $entry = $plan[$i]
-        if ($entry.Action -eq 'Present') { continue }
-        Write-Host ("[{0}/{1}] {2} {3}" -f ($i+1),$plan.Count,$entry.Action,$entry.Archive.name)
-        Save-ReleaseFile $release.tag_name $target $entry.Archive $entry.Source
-    }
-    Write-Host "Complete: $($plan.Count) verified Core/module ZIPs. Copy the entire folder to the offline PC." -ForegroundColor Green
-    Write-Host "Read: $(Join-Path $target 'INSTALL.md')"
+    Invoke-P5Downloader $release $root $target
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
