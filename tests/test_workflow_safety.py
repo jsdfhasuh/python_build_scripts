@@ -89,7 +89,9 @@ class WorkflowSafetyTests(unittest.TestCase):
             self.assertEqual(job['permissions'], {'contents': 'write'})
           elif path.name == 'windows-package-mainline-v2.yml' and jobName == 'windows':
             self.assertEqual(job['permissions'], {'contents': 'read'})
-            self.assertEqual(job['environment'], 'emo-product-source-readonly')
+            self.assertEqual(job['environment'],
+                             "${{ github.ref == 'refs/heads/main' && 'emo-product-source-direct-readonly' "
+                             "|| 'emo-product-source-readonly' }}")
             key = '${{ secrets.EMO_PRODUCT_SOURCE_DEPLOY_KEY }}'
             self.assertEqual(str(job).count(key), 1)
             (checkout,) = [s for s in job['steps'] if s.get('with', {}).get('ssh-key') == key]
