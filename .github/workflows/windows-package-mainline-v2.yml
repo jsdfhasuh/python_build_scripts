@@ -1,4 +1,4 @@
-name: Windows BuildOnly (native checkout, encrypted private packages)
+name: Windows BuildOnly (native verification)
 on:
   workflow_call:
     secrets:
@@ -10,8 +10,9 @@ on:
         type: string
         required: true
       recipient:
+        description: Required only for the legacy encrypted package callers
         type: string
-        required: true
+        required: false
       designer_only:
         description: Run only the additional Designer frozen proof
         type: boolean
@@ -22,6 +23,13 @@ on:
         type: boolean
         required: false
         default: false
+    outputs:
+      verified_sha:
+        description: Product commit that passed Windows package verification
+        value: ${{ jobs.windows.outputs.verified_sha }}
+      verified_target:
+        description: Verified target (designer or runtime)
+        value: ${{ jobs.windows.outputs.verified_target }}
 permissions:
   contents: read
 jobs:
@@ -43,39 +51,57 @@ jobs:
     if: >-
       github.repository == 'jsdfhasuh/emo_master_ci' &&
       github.repository_id == '1468905732' &&
-      github.event_name == 'workflow_dispatch' &&
-      ((inputs.runtime_only && !inputs.designer_only &&
-        ((github.workflow_ref == 'jsdfhasuh/emo_master_ci/.github/workflows/dispatch-runtime-windows-candidate.yml@refs/tags/ci-worker-native-runtime-buildonly-ssh-v2' &&
-          github.ref == 'refs/tags/ci-worker-native-runtime-buildonly-ssh-v2' && github.sha == vars.EMO_CI_NATIVE_RUNTIME_BUILDONLY_WORKER_SHA) ||
-         (github.workflow_ref == 'jsdfhasuh/emo_master_ci/.github/workflows/dispatch-runtime-windows-candidate.yml@refs/tags/ci-worker-public-control-v1' &&
-          github.ref == 'refs/tags/ci-worker-public-control-v1' && github.sha == vars.EMO_CI_PUBLIC_CONTROL_WORKER_SHA))) ||
-       (inputs.designer_only && !inputs.runtime_only &&
-        ((github.workflow_ref == 'jsdfhasuh/emo_master_ci/.github/workflows/dispatch-windows-package-candidate.yml@refs/tags/ci-worker-native-designer-validation-ssh-v2' &&
-          github.ref == 'refs/tags/ci-worker-native-designer-validation-ssh-v2' && github.sha == vars.EMO_CI_NATIVE_DESIGNER_VALIDATION_WORKER_SHA) ||
-         (github.workflow_ref == 'jsdfhasuh/emo_master_ci/.github/workflows/dispatch-windows-package-candidate.yml@refs/tags/ci-worker-public-control-v1' &&
-          github.ref == 'refs/tags/ci-worker-public-control-v1' && github.sha == vars.EMO_CI_PUBLIC_CONTROL_WORKER_SHA)))) &&
       github.workflow_sha == github.sha &&
-      github.actor_id == vars.EMO_CI_CANDIDATE_BROKER_ACTOR_ID &&
-      github.run_attempt == '1'
+      (
+        (github.workflow_ref == 'jsdfhasuh/emo_master_ci/.github/workflows/ci-package.yml@refs/heads/main' &&
+         github.ref == 'refs/heads/main' &&
+         (github.event_name == 'repository_dispatch' || github.event_name == 'workflow_dispatch')) ||
+        (github.event_name == 'workflow_dispatch' &&
+         github.actor_id == vars.EMO_CI_CANDIDATE_BROKER_ACTOR_ID &&
+         github.run_attempt == '1' &&
+         ((inputs.runtime_only && !inputs.designer_only &&
+           ((github.workflow_ref == 'jsdfhasuh/emo_master_ci/.github/workflows/dispatch-runtime-windows-candidate.yml@refs/tags/ci-worker-native-runtime-buildonly-ssh-v2' &&
+             github.ref == 'refs/tags/ci-worker-native-runtime-buildonly-ssh-v2' && github.sha == vars.EMO_CI_NATIVE_RUNTIME_BUILDONLY_WORKER_SHA) ||
+            (github.workflow_ref == 'jsdfhasuh/emo_master_ci/.github/workflows/dispatch-runtime-windows-candidate.yml@refs/tags/ci-worker-public-control-v1' &&
+             github.ref == 'refs/tags/ci-worker-public-control-v1' && github.sha == vars.EMO_CI_PUBLIC_CONTROL_WORKER_SHA))) ||
+          (inputs.designer_only && !inputs.runtime_only &&
+           ((github.workflow_ref == 'jsdfhasuh/emo_master_ci/.github/workflows/dispatch-windows-package-candidate.yml@refs/tags/ci-worker-native-designer-validation-ssh-v2' &&
+             github.ref == 'refs/tags/ci-worker-native-designer-validation-ssh-v2' && github.sha == vars.EMO_CI_NATIVE_DESIGNER_VALIDATION_WORKER_SHA) ||
+            (github.workflow_ref == 'jsdfhasuh/emo_master_ci/.github/workflows/dispatch-windows-package-candidate.yml@refs/tags/ci-worker-public-control-v1' &&
+             github.ref == 'refs/tags/ci-worker-public-control-v1' && github.sha == vars.EMO_CI_PUBLIC_CONTROL_WORKER_SHA)))))
+      )
     runs-on: windows-latest
     timeout-minutes: 90
+    env:
+      # Only the admitted legacy tag callers receive a sealed artifact.
+      LEGACY_ENCRYPTION: ${{ startsWith(github.ref, 'refs/tags/') }}
+    outputs:
+      verified_sha: ${{ steps.verify_package.outputs.verified_sha }}
+      verified_target: ${{ steps.verify_package.outputs.verified_target }}
     strategy:
       fail-fast: false
       matrix:
         target: ${{ fromJSON(inputs.designer_only && '["emo-master"]' || '["emo-master-runtime"]') }}
     steps:
-      - name: Enforce approved V2 recipient before checkout
-        id: v2_gate
+      - name: Require immutable product commit before checkout
         shell: pwsh
         env:
           EXPECTED_PRODUCT_SHA: ${{ inputs.product_sha }}
-          AGE_RECIPIENT: ${{ inputs.recipient }}
         run: |
           if ($env:EXPECTED_PRODUCT_SHA -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Expected immutable product commit' }
+
+      - name: Enforce approved V2 recipient before checkout
+        if: env.LEGACY_ENCRYPTION == 'true'
+        id: v2_gate
+        shell: pwsh
+        env:
+          AGE_RECIPIENT: ${{ inputs.recipient }}
+        run: |
           if ($env:AGE_RECIPIENT -cnotmatch '\Aage1[0-9a-z]{58}\z') { throw 'Invalid V2 recipient' }
           $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::ASCII.GetBytes($env:AGE_RECIPIENT))).ToLowerInvariant()
           if ($digest -cne 'ba311eeae31312c73f57c9a2cc4c80bbb58380e7c3df956db1d09432b79cca87') { throw 'V2 recipient mismatch' }
       - name: Prepare trusted age before package phases
+        if: env.LEGACY_ENCRYPTION == 'true'
         id: age_ready
         shell: pwsh
         run: |
@@ -181,7 +207,7 @@ jobs:
           ssh-strict: true
           persist-credentials: false
 
-      - name: Record Runtime build identity
+      - name: Record exact build identity
         id: identity
         shell: pwsh
         env:
@@ -202,6 +228,8 @@ jobs:
           $match = [regex]::Match($literal, '(?m)^APP_VERSION[ \t]*=[ \t]*"([0-9]+\.[0-9]+\.[0-9]+)"[ \t]*\r?$')
           if (-not $match.Success -or [regex]::Matches($literal,'(?m)^APP_VERSION[ \t]*=').Count -ne 1) { throw 'Cannot confirm exact application version' }
           Add-Content $env:GITHUB_OUTPUT "release_tag=v$($match.Groups[1].Value)"
+          Add-Content $env:GITHUB_OUTPUT "source_sha=$($sourceSha.Trim())"
+          Add-Content $env:GITHUB_OUTPUT "packager_sha=$($packagerSha.Trim())"
           if ('${{ matrix.target }}' -ne 'emo-master-runtime') { return }
           $output = Join-Path $env:GITHUB_WORKSPACE 'packager/release-output'
           New-Item -ItemType Directory -Path $output -Force | Out-Null
@@ -218,8 +246,6 @@ jobs:
             publish_requested = ($env:PUBLISH_RELEASE_INPUT -eq 'true')
             fieldAcceptance = 'NOT_RUN'
           } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'runtime-build.json') -Encoding utf8
-          Add-Content $env:GITHUB_OUTPUT "source_sha=$($sourceSha.Trim())"
-          Add-Content $env:GITHUB_OUTPUT "packager_sha=$($packagerSha.Trim())"
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -348,24 +374,48 @@ jobs:
           python scripts/verify_frozen_runtime.py --artifact-directory $verifyAssets --output evidence/frozen-validation.json --expected-source-sha $env:EXPECTED_SOURCE_SHA
           Copy-Item -LiteralPath evidence/frozen-validation.json -Destination ../packager/release-output/frozen-validation.json -ErrorAction Stop
 
+      - name: Verify exact BuildOnly outputs
+        id: verify_package
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+          RELEASE_TAG_INPUT: ${{ steps.identity.outputs.release_tag }}
+          SOURCE_SHA: ${{ steps.identity.outputs.source_sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = 'packager/release-output'
+          $names = @("$env:TARGET-windows-$($env:RELEASE_TAG_INPUT).zip","$env:TARGET-setup-$($env:RELEASE_TAG_INPUT).exe",'manifest.json')
+          if ($env:TARGET -eq 'emo-master-runtime') {
+            $targetKind = 'runtime'
+            $names += @('runtime-build.json','archive-check/validation.json','archive-check/archive.json','archive-check/native.json')
+          } else {
+            $targetKind = 'designer'
+            $names += 'frozen-validation.json'
+          }
+          foreach ($name in $names) {
+            $file = Get-Item -LiteralPath (Join-Path $root $name) -ErrorAction Stop
+            if ($file.PSIsContainer -or $file.LinkType -or $file.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or $file.Length -le 0) {
+              throw "Package member is not a regular nonempty file: $name"
+            }
+          }
+          if ($env:LEGACY_ENCRYPTION -eq 'true') {
+            Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "package_members=$($names -join ' ')"
+          }
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "verified_sha=$env:SOURCE_SHA"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "verified_target=$targetKind"
+
       - name: Seal exact target files with reviewed age
+        if: env.LEGACY_ENCRYPTION == 'true'
         shell: pwsh
         env:
           AGE_RECIPIENT: ${{ inputs.recipient }}
-          TARGET: ${{ matrix.target }}
-          RELEASE_TAG_INPUT: ${{ steps.identity.outputs.release_tag }}
+          PACKAGE_MEMBERS: ${{ steps.verify_package.outputs.package_members }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $tool = Join-Path $env:RUNNER_TEMP 'emo-age'
           $root = 'packager/release-output'
-          $names = @("$env:TARGET-windows-$($env:RELEASE_TAG_INPUT).zip","$env:TARGET-setup-$($env:RELEASE_TAG_INPUT).exe",'manifest.json')
-          if ($env:TARGET -eq 'emo-master-runtime') { $names += @('runtime-build.json','archive-check/validation.json','archive-check/archive.json','archive-check/native.json') }
-          if ($env:TARGET -eq 'emo-master') { $names += 'frozen-validation.json' }
-          foreach ($name in $names) {
-            $file = Get-Item -LiteralPath (Join-Path $root $name) -ErrorAction Stop
-            if ($file.PSIsContainer -or $file.LinkType -or $file.Length -le 0) { throw 'Package member is not a regular nonempty file' }
-          }
+          $names = $env:PACKAGE_MEMBERS -split ' '
           $tar = Join-Path $env:RUNNER_TEMP 'emo-package.tar'
           $ciphertext = Join-Path $env:RUNNER_TEMP 'emo-package.tar.age'
           try {
@@ -378,6 +428,7 @@ jobs:
           }
 
       - name: Upload private package ciphertext
+        if: env.LEGACY_ENCRYPTION == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: windows-v2-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
