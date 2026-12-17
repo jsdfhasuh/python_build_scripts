@@ -78,7 +78,7 @@
   "resources": {
     "resource.yolo": {
       "label": "YOLO 预置模型",
-      "paths": ["static/models/yolo11n.pt", "static/models/yolo11s.pt", "static/models/yolo11n-pose.pt", "static/models/yolo26n.pt"]
+      "paths": ["static/models/yolo11n.pt", "static/models/yolo11s.pt", "static/models/yolo11n-pose.pt", "static/models/yolo26n.pt", "static/models/yolo11n-obb.pt", "static/models/yolo11s-obb.pt", "static/models/yolo26n-obb.pt"]
     },
     "resource.patchcore-cnn": {
       "label": "PatchCore CNN 预训练资源",

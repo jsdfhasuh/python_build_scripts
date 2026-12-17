@@ -105,6 +105,9 @@
     "edge_sam_encoder.onnx",
     "edge_sam_decoder.onnx",
     "yolo11n-pose.pt",
+    "yolo11n-obb.pt",
+    "yolo11s-obb.pt",
+    "yolo26n-obb.pt",
     "image_simplification/dinov2_vits14/model.safetensors"
   ]
 }
