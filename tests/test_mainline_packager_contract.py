@@ -125,7 +125,7 @@ class RoutedPackagerContract(unittest.TestCase):
         self.assertIn("-BuildOnly",RAW)
         self.assertNotRegex(RAW,r"secrets: inherit|contents: write|gh release")
         self.assertEqual(WF["on"]["workflow_call"]["secrets"], {"EMO_PRODUCT_SOURCE_DEPLOY_KEY": {"required": "true"}})
-        self.assertEqual(WIN["environment"], "emo-product-source-readonly")
+        self.assertEqual(WIN["environment"], "${{ github.ref == 'refs/heads/main' && 'emo-product-source-direct-readonly' || 'emo-product-source-readonly' }}")
         names=[s.get("name") for s in WIN["steps"]]
         self.assertLess(names.index("Require protected read-only SSH checkout credential"),
                         names.index("Check out exact product commit with read-only SSH"))

@@ -44,7 +44,7 @@ jobs:
           RUNTIME: ${{ inputs.runtime_only }}
         run: test "$DESIGNER" != "$RUNTIME"
   windows:
-    environment: emo-product-source-readonly
+    environment: ${{ github.ref == 'refs/heads/main' && 'emo-product-source-direct-readonly' || 'emo-product-source-readonly' }}
     permissions:
       contents: read
     needs: validate_selection
