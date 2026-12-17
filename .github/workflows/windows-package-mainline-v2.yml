@@ -201,8 +201,9 @@ jobs:
           repository: jsdfhasuh/emo_master
           ref: ${{ inputs.product_sha }}
           path: source
-          submodules: recursive
-          fetch-depth: 0
+          # Direct validation needs only the fixed product tree; legacy evidence keeps its historical fetch.
+          submodules: ${{ startsWith(github.ref, 'refs/tags/') && 'recursive' || 'false' }}
+          fetch-depth: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '1' }}
           ssh-key: ${{ secrets.EMO_PRODUCT_SOURCE_DEPLOY_KEY }}
           ssh-strict: true
           persist-credentials: false
@@ -252,8 +253,31 @@ jobs:
         with:
           python-version: ${{ steps.config.outputs.python_version }}
 
-      - name: Install source dependencies
+      - name: Prepare the validation phase shell
         shell: pwsh
+        run: |
+          @'
+          param([Parameter(Mandatory)][string]$Phase)
+          if ($env:LEGACY_ENCRYPTION -eq 'true') {
+            & $Phase
+            exit $LASTEXITCODE
+          }
+          # The public main-line proof gets only the step name and outcome.
+          # Child processes inherit redirected streams and cannot append runner summaries.
+          foreach ($key in 'GITHUB_OUTPUT','GITHUB_STEP_SUMMARY','GITHUB_ENV','GITHUB_PATH','GITHUB_STATE') {
+            [Environment]::SetEnvironmentVariable($key, $null, 'Process')
+          }
+          $PSNativeCommandUseErrorActionPreference = $false
+          & pwsh -NoLogo -NoProfile -NonInteractive -File $Phase *> $null
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { Write-Output "Private validation phase failed (exit $code); no private output published." }
+          exit $code
+          '@ | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'emo-buildonly-phase.ps1') -Encoding utf8
+
+      - name: Install source dependencies
+        shell: &private_phase >-
+          pwsh -NoLogo -NoProfile -NonInteractive -Command
+          "& (Join-Path $env:RUNNER_TEMP 'emo-buildonly-phase.ps1') '{0}'; exit $LASTEXITCODE"
         working-directory: source
         env:
           CI_EXTRA_PACKAGES: ${{ steps.config.outputs.ci_extra_packages }}
@@ -269,7 +293,7 @@ jobs:
 
       - name: Runtime source regression
         if: matrix.target == 'emo-master-runtime'
-        shell: pwsh
+        shell: *private_phase
         working-directory: source
         env:
           QT_QPA_PLATFORM: offscreen
@@ -317,7 +341,7 @@ jobs:
         env:
           EXPECTED_PRODUCT_SHA: ${{ inputs.product_sha }}
           RELEASE_TAG_INPUT: ${{ steps.identity.outputs.release_tag }}
-        shell: pwsh
+        shell: *private_phase
         working-directory: packager
         run: |
           $ErrorActionPreference = 'Stop'
@@ -329,7 +353,7 @@ jobs:
 
       - name: Verify Runtime archive and native cycles
         if: matrix.target == 'emo-master-runtime'
-        shell: pwsh
+        shell: *private_phase
         env:
           SOURCE_SHA: ${{ steps.identity.outputs.source_sha }}
           PACKAGER_SHA: ${{ steps.identity.outputs.packager_sha }}
@@ -342,7 +366,7 @@ jobs:
 
       - name: Verify Designer icons
         if: matrix.target == 'emo-master'
-        shell: pwsh
+        shell: *private_phase
         env:
           RELEASE_TAG_INPUT: ${{ steps.identity.outputs.release_tag }}
         run: |
@@ -353,7 +377,7 @@ jobs:
       - name: Validate original frozen startup and workflow contracts
         if: matrix.target == 'emo-master'
         working-directory: source
-        shell: pwsh
+        shell: *private_phase
         env:
           EXPECTED_SOURCE_SHA: ${{ inputs.product_sha }}
           RELEASE_TAG_INPUT: ${{ steps.identity.outputs.release_tag }}

@@ -103,6 +103,23 @@ class RoutedPackagerContract(unittest.TestCase):
             self.assertEqual(WIN["outputs"][field],
                              "${{ steps.verify_package.outputs." + field + " }}")
 
+    def test_only_the_direct_private_phases_suppress_output_and_preserve_failure(self):
+        phases = ("Install source dependencies", "Runtime source regression", "Build Windows artifacts",
+                  "Verify Runtime archive and native cycles", "Verify Designer icons",
+                  "Validate original frozen startup and workflow contracts")
+        delivery = STEPS["Prepare the validation phase shell"]["run"]
+        for name in phases:
+            self.assertIn("emo-buildonly-phase.ps1", STEPS[name]["shell"])
+            self.assertIn("{0}", STEPS[name]["shell"])
+        self.assertIn('if ($env:LEGACY_ENCRYPTION -eq', delivery)
+        self.assertIn("-File $Phase *> $null", delivery)
+        self.assertIn("exit $code", delivery)
+        self.assertIn("GITHUB_STEP_SUMMARY", delivery)
+        self.assertEqual(STEPS["Verify exact BuildOnly outputs"]["shell"], "pwsh")
+        source = STEPS["Check out exact product commit with read-only SSH"]["with"]
+        self.assertIn("|| '1'", source["fetch-depth"])
+        self.assertIn("|| 'false'", source["submodules"])
+
     def test_build_only_has_no_release_or_write_credentials(self):
         self.assertIn("ref: 91766f6d18ca9a333f64cf1c6030202457ec4a8a",RAW)
         self.assertIn("-BuildOnly",RAW)
