@@ -129,13 +129,6 @@ jobs:
           "P5_WHEEL=$($wheel.FullName)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
       - name: Prepare existing official CRT and model/static materials
         run: |
-          # Keep the internal OBB candidate weights out of public 1.1.6 media.
-          $profile = Get-Content packager/ci/visionworkshop-modular.json -Raw -Encoding utf8 | ConvertFrom-Json
-          $profile.resources.'resource.yolo'.paths = @(
-            'static/models/yolo11n.pt', 'static/models/yolo11s.pt',
-            'static/models/yolo11n-pose.pt', 'static/models/yolo26n.pt'
-          )
-          $profile | ConvertTo-Json -Depth 50 | Set-Content reports/stable-profile.json -Encoding utf8NoBOM
           & $env:BUILD_PYTHON packager/scripts/build_vision_train_modular.py crt --source-root source --output modular-crt --crt-license-fallback source/build-inputs/windows-crt/Visual-C-V14-License-Redistributable_and_Runtime_ENU.docx *> reports/crt.log
           if ($LASTEXITCODE) { throw 'CRT preparation failed.' }
           & $env:BUILD_PYTHON packager/scripts/build_vision_train_modular.py assets --source-root source --assets-root modular-assets --output reports/resource-preparation.json *> reports/resources.log
@@ -169,7 +162,7 @@ jobs:
       - name: Build Stable r1 with the official P5 builder (not the P4 workflow)
         run: |
           $id = "1.1.6+stable.r1.$($env:PRODUCT_SHA.Substring(0,12))"
-          & $env:BUILD_PYTHON packager/scripts/build_vision_train_modular.py build-sbs --profile reports/stable-profile.json --source-root source --build-python $env:BUILD_PYTHON --runtime-python $env:RUNTIME_PYTHON --assets-root modular-assets --crt-root modular-crt --install-report reports/runtime-install.json --install-report reports/provider-install.json --torch-install-report reports/runtime-install.json --core-version 1.1.6 --release-revision 1 --channel stable --build-id $id --zstandard-wheel $env:P5_WHEEL --expect-app-sha $env:PRODUCT_SHA --expect-packager-sha $env:GITHUB_SHA --release-notes packager/docs/visionworkshop-1.1.6-stable.md --previous-media $env:P5_HISTORY --output candidate *> reports/build.log
+          & $env:BUILD_PYTHON packager/scripts/build_vision_train_modular.py build-sbs --source-root source --build-python $env:BUILD_PYTHON --runtime-python $env:RUNTIME_PYTHON --assets-root modular-assets --crt-root modular-crt --install-report reports/runtime-install.json --install-report reports/provider-install.json --torch-install-report reports/runtime-install.json --core-version 1.1.6 --release-revision 1 --channel stable --build-id $id --zstandard-wheel $env:P5_WHEEL --expect-app-sha $env:PRODUCT_SHA --expect-packager-sha $env:GITHUB_SHA --release-notes packager/docs/visionworkshop-1.1.6-stable.md --previous-media $env:P5_HISTORY --output candidate *> reports/build.log
           if ($LASTEXITCODE) {
             # Only report line numbers in the public builder, never private build output.
             $trace = (Get-Content candidate/reports/modular-build-summary.json -Raw | ConvertFrom-Json).traceback
