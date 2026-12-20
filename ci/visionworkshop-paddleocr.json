@@ -31,7 +31,7 @@
     "feature.paddleocr": "文字检测与识别训练"
   },
   "seeds": {
-    "runtime.ort": ["pyclipper"],
+    "runtime.ort": ["pyclipper", "coloredlogs", "humanfriendly", "pyreadline3"],
     "runtime.science": ["shapely", "scikit-image"],
     "runtime.paddle": [
       "paddlepaddle-gpu", "opt-einsum", "nvidia-cublas-cu12", "nvidia-cuda-runtime-cu12",
