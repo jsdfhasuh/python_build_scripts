@@ -7,9 +7,11 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import zipfile
 
 from build_records import fileHash
 from build_config import BuildConfigError
+from path_boundary import ioPath, logicalPath
 from vision_train_sbs_archive import canonicalJson, digestJson, fileRows, packageMaterial
 from vision_train_sbs_build import baselineZip, bindPrevious, moduleRecord, writeRecord
 from vision_train_sbs_delivery import (ABI, ENTRY, expectedPair, initialBoot, readFile, readNotes,
@@ -139,9 +141,15 @@ class SealedCandidateTests(unittest.TestCase):
 
   @unittest.skipUnless(os.name=='nt','Windows PowerShell clean-target test')
   def testSetupActuallyInstallsOrderedPartsAndRejectsTamperOrOverwrite(self):
-    with tempfile.TemporaryDirectory() as temp:
-      p=Path(temp);c=p/'candidate';doc=sealedCandidate(c,installed=True);media=c/'media'
+    with tempfile.TemporaryDirectory(dir=ioPath(tempfile.gettempdir())) as temp:
+      p=logicalPath(temp);c=p/'candidate';doc=sealedCandidate(c,installed=True);media=c/'media'
       original=doc['baseline'];z=media/original['parts'][0]['name']
+      header = 'modules/runtime.paddle/' + 'nested/' * 42 + 'kernel.h'
+      with zipfile.ZipFile(z, 'a') as archive:
+        archive.writestr('VisionWorkshop/' + header, b'header')
+      original = dict(original, size=z.stat().st_size, sha256=fileHash(z),
+                      file_count=original['file_count'] + 1,
+                      expanded_size=original['expanded_size'] + len(b'header'))
       parts,helper=splitBaseline(z,original,threshold=2000,partSize=1400)
       self.assertGreater(len(parts['parts']),1);self.assertFalse(z.exists())
       def run(*args):
@@ -150,12 +158,38 @@ class SealedCandidateTests(unittest.TestCase):
       out=p/'install';ok=run('-Destination',out)
       self.assertEqual(ok.returncode,0,ok.stderr)
       self.assertEqual((out/'state/boot.ini').read_bytes(),(c/'layout/VisionWorkshop/state/boot.ini').read_bytes())
+      self.assertEqual(ioPath(out / header).read_bytes(), b'header')
       self.assertNotEqual(run('-Destination',out).returncode,0)
       merged=p/'complete.zip';ok=run('-OutputZip',merged);self.assertEqual(ok.returncode,0,ok.stderr)
       self.assertEqual(fileHash(merged),original['sha256'])
       bad=media/parts['parts'][0]['name'];bad.write_bytes(b'X'*bad.stat().st_size)
       self.assertNotEqual(run('-OutputZip',p/'bad.zip').returncode,0);self.assertFalse((p/'bad.zip').exists())
       self.assertEqual(list(p.glob('.vw-*')),[])
+
+  @unittest.skipUnless(os.name == 'nt', 'Windows PowerShell clean-target test')
+  def testSetupRejectsTraversalAndDuplicateAfterLongEntry(self):
+    for invalid in ('../../escaped.txt', 'VISIONWORKSHOP.EXE'):
+      with self.subTest(invalid=invalid), tempfile.TemporaryDirectory(dir=ioPath(tempfile.gettempdir())) as tmp:
+        base = logicalPath(tmp)
+        path = base / 'sample.zip'
+        with zipfile.ZipFile(path, 'x') as archive:
+          archive.writestr('VisionWorkshop/VisionWorkshop.exe', b'fixture')
+          archive.writestr('VisionWorkshop/state/boot.ini', b'fixture')
+          archive.writestr('VisionWorkshop/' + 'nested/' * 42 + 'test.h', b'header')
+          archive.writestr('VisionWorkshop/' + invalid, b'forbidden')
+          size = sum(item.file_size for item in archive.infolist())
+        desc = dict(format='zip', file_count=4, expanded_size=size,
+                    size=path.stat().st_size, sha256=fileHash(path))
+        _, setup = splitBaseline(path, desc, threshold=500, partSize=500)
+        result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive',
+            '-File', str(base / setup['name']), '-Destination', str(base / 'install')],
+            capture_output=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'Invalid ZIP entry' if invalid.startswith('..') else b'ExtractToFile',
+                      result.stderr)
+        self.assertFalse((base / 'install').exists())
+        self.assertFalse((base / 'escaped.txt').exists())
+        self.assertEqual(list(base.glob('.vw-*')), [])
 
   def testIndependentResourceRevisionStoresOriginalCoreButNewReleaseSource(self):
     for installed in (True,False):

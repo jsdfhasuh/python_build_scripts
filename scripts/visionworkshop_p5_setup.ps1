@@ -48,8 +48,25 @@ try {
     $stage = Join-Path $parent ('.vw-setup-' + [Guid]::NewGuid().ToString('N'))
     if (Test-Path -LiteralPath $stage) { throw 'Temporary directory already exists.' }
     [IO.Directory]::CreateDirectory($stage) | Out-Null
+    # Windows PowerShell 5.1 needs both the extended prefix and native separators.
+    $ioStage = if ($stage.StartsWith('\\')) { '\\?\UNC\' + $stage.Substring(2) } else { '\\?\' + $stage }
     $ownStage = $true
-    [IO.Compression.ZipFile]::ExtractToDirectory($tmp,$stage)
+    $zip = [IO.Compression.ZipFile]::OpenRead($tmp)
+    try {
+      foreach ($entry in $zip.Entries) {
+        $name = $entry.FullName
+        # Only canonical relative names under the fixed ZIP root. Also reject dot segments.
+        if (-not $name.StartsWith('VisionWorkshop/',[StringComparison]::Ordinal) -or
+            $name -match '[\\:\x00]|//|[. ](?:/|$)') { throw "Invalid ZIP entry: $name" }
+        $file = $ioStage + '\' + $name.Replace('/','\')
+        $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))
+        if ($name.EndsWith('/')) {
+          if ($entry.Length -ne 0) { throw "Invalid directory entry: $name" }
+        } else {
+          [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$file,$false)
+        }
+      }
+    } finally { $zip.Dispose() }
     $root = Join-Path $stage 'VisionWorkshop'
     if (-not [IO.File]::Exists((Join-Path $root 'VisionWorkshop.exe')) -or -not [IO.File]::Exists((Join-Path $root 'state/boot.ini'))) { throw 'Incomplete root package.' }
     [IO.Directory]::Move($root,$result)
@@ -61,7 +78,7 @@ try {
   if ($ownStage -and (Test-Path -LiteralPath $stage)) {
     $s = (Get-Item -LiteralPath $stage -Force)
     if ($s.Parent.FullName -eq $parent -and $s.Name -match '^\.vw-setup-[a-f0-9]{32}$' -and -not ($s.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-      Remove-Item -LiteralPath $s.FullName -Recurse -Force
+      [IO.Directory]::Delete($ioStage,$true)
     }
   }
 }

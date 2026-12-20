@@ -9,6 +9,7 @@ import unittest
 import zipfile
 
 from build_config import BuildConfigError
+from path_boundary import ioPath, logicalPath
 from vision_train_sbs_archive import canonicalJson, digestJson, fileRows, packageMaterial
 from vision_train_sbs_build import baselineZip, bindPrevious, closure, fontFiles, moduleRecord, writeRecord
 
@@ -198,6 +199,23 @@ class SbsBuildTests(unittest.TestCase):
       file.write_bytes(b'x' * file.stat().st_size)
       with self.assertRaises(BuildConfigError):
         packageMaterial(base / 'core-input', base / 'bad', 'changed.tar.zst', files=rows)
+
+  def testLongModulePathKeepsLogicalMemberNames(self):
+    with tempfile.TemporaryDirectory(dir=ioPath(tempfile.gettempdir())) as tmp:
+      base = logicalPath(tmp)
+      root = base / 'layout'
+      for name in ('state/leases', 'modules', 'staging', 'cache'):
+        (root / name).mkdir(parents=True)
+      member = 'modules/runtime.paddle/payload/' + 'nested/' * 42 + 'kernel.h'
+      path = ioPath(root / member)
+      path.parent.mkdir(parents=True)
+      path.write_bytes(b'header')
+      rows = fileRows(root)
+      self.assertEqual([r['path'] for r in rows], [member])
+      packageMaterial(root, base / 'media', 'demo.tar.zst', files=rows)
+      baselineZip(root, base / 'baseline.zip')
+      with zipfile.ZipFile(base / 'baseline.zip') as archive:
+        self.assertEqual(archive.read('VisionWorkshop/' + member), b'header')
 
   def testBaselineUnzipsOnItsOwnWithInitialLeaseDirectories(self):
     with tempfile.TemporaryDirectory() as tmp:

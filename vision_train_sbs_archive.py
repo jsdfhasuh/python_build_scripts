@@ -11,6 +11,8 @@ from build_config import BuildConfigError
 from build_config import validateFileName
 from build_records import fileHash
 from build_records import rejectLinks
+from path_boundary import ioPath
+from path_boundary import logicalPath
 
 
 ZSTD_VERSION = '0.25.0'
@@ -33,10 +35,17 @@ def digestJson(value: object) -> str:
 
 
 def regularFiles(root: Path) -> list[tuple[str, Path]]:
+  """Return logical archive names paired with local paths for I/O only."""
+  root = logicalPath(root)
   rejectLinks(root)
   files, folded = [], set()
+
+  def scanError(error):
+    raise error
+
   # Walk explicitly so a junction cannot silently add a second tree to the package.
-  for base, dirs, names in os.walk(root, followlinks=False):
+  for directory, dirs, names in os.walk(ioPath(root), followlinks=False, onerror=scanError):
+    base = logicalPath(directory)
     for name in [*dirs, *names]:
       item = Path(base, name)
       rejectLinks(item)
@@ -47,9 +56,10 @@ def regularFiles(root: Path) -> list[tuple[str, Path]]:
       folded.add(key)
     for name in names:
       item = Path(base, name)
-      if not item.is_file():
+      diskPath = ioPath(item)
+      if not diskPath.is_file():
         raise BuildConfigError('Only regular files can be distributed: ' + str(item))
-      files.append((item.relative_to(root).as_posix(), item))
+      files.append((item.relative_to(root).as_posix(), diskPath))
   return sorted(files)
 
 
