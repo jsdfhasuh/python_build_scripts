@@ -11,6 +11,7 @@ from build_config import validateFileName
 from build_records import fileHash, gitState, rejectLinks
 from vision_train_sbs_archive import BLOCK, canonicalJson, digestJson, fileRows, packageMaterial
 from vision_train_sbs_build import baselineZip, bindPrevious, writeRecord
+from vision_train_sbs_ocr import RESOURCE_PATHS
 from vision_train_sbs_delivery import (ABI, ENTRY, _Parts, confirmPair, expectedPair, hashValue, initialBoot,
     notesText, partPath, readFile, readNotes, require, safeRelative, sourceIds, splitBaseline, validateCandidate)
 
@@ -42,6 +43,8 @@ def validateChange(old, new, contract):
   before={r['path']:r for r in old};after={r['path']:r for r in new}
   changed=sorted(k for k in before.keys()|after.keys() if before.get(k)!=after.get(k))
   require(bool(changed),'A module revision must change actual payload bytes')
+  require(not set(contract['resources']).intersection(RESOURCE_PATHS.values()),
+          'OCR code, recipes and models require a reviewed joint build')
   roots={safeRelative(v) for v in contract['resources'].values()}
   def allowed(p):
     return not p.casefold().startswith(('site-packages/','native/','licenses/')) and any(

@@ -10,7 +10,8 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from build_records import fileHash, rejectLinks
 from path_boundary import ioPath, logicalPath
 from vision_train_sbs_archive import digestJson
-from vision_train_sbs_delivery import ABI, ENTRY, hashValue, readFile, require
+from vision_train_sbs_delivery import ABI, ENTRY, hashValue, readFile, require, safeRelative
+from vision_train_sbs_ocr import PADDLE, WORKER
 
 
 def matchesInstalledFile(reported: str, expected: Path) -> bool:
@@ -31,6 +32,66 @@ def matchesInstalledFile(reported: str, expected: Path) -> bool:
             and os.path.samefile(reported, extended))
   except (OSError, RuntimeError):
     return False
+
+
+def verifyCompute(root: Path, snapshot: dict, report: dict) -> None:
+  """Compare loaded libraries with the selected physical slots without importing product code."""
+  isOcr = report['case'] == 'ocr'
+  rows = report.get('compute_files')
+  require(report.get('compute_role') == ('ocr' if isOcr else 'desktop') and isinstance(rows, list),
+          'Missing or inconsistent diagnostic process role')
+  cuda = ('cudart', 'cublas', 'cudnn', 'cufft', 'curand', 'cusolver', 'cusparse', 'nvrtc',
+          'nvjitlink', 'nvblas', 'cupti', 'libiomp', 'libomp', 'libgomp')
+  providers = {cuda: PADDLE if isOcr else 'runtime.torch', ('torch', 'c10'): 'runtime.torch',
+               ('libpaddle', 'phi.dll'): PADDLE, ('paddle2onnx',): WORKER,
+               ('onnxruntime',): 'runtime.ort'}
+  allowed = {PADDLE, WORKER, 'runtime.ort'} if isOcr else {'runtime.torch', 'runtime.ort'}
+
+  def provider(name):
+    return next((value for keys, value in providers.items() if name.startswith(keys)), None)
+
+  inventories, seen = {}, set()
+  for item in rows:
+    owner = item['owner']
+    name = Path(item['path']).name.casefold()
+    expected = provider(name) or owner
+    require(owner in allowed and owner == expected and owner in snapshot['modules']
+            and name not in seen and name.endswith(('.dll', '.pyd')),
+            'Duplicate or unexpected compute provider: ' + name)
+    seen.add(name)
+    require({k: item[k] for k in ('path', 'sha256', 'bytes')} in report['native_files'],
+            'Compute evidence absent from the native file report')
+    if owner not in inventories:
+      slot = snapshot['modules'][owner]
+      directory = root / 'modules' / owner / safeRelative(slot['slot'])
+      table = readFile(directory / 'module-files.json')
+      require(digestJson(table) == slot['content_sha256'], 'Wrong diagnostic module inventory')
+      inventories[owner] = directory / 'payload', {row['path']: row for row in table}
+    payload, files = inventories[owner]
+    path = logicalPath(Path(item['path']).resolve())
+    require(path.is_relative_to(payload), 'Out-of-slot compute library')
+    pinned = files.get(path.relative_to(payload).as_posix())
+    require(pinned and matchesInstalledFile(item['path'], path)
+            and item['bytes'] == pinned['size'] == ioPath(path).stat().st_size
+            and item['sha256'] == pinned['sha256'] == fileHash(ioPath(path)),
+            'Compute library differs from the mounted inventory')
+  for item in report['native_files']:
+    name = Path(item['path']).name.casefold()
+    expected = provider(name)
+    if expected:
+      require(dict(item, owner=expected) in rows,
+              'Native compute library omitted from the provider report')
+  if isOcr:
+    result = report['result']
+    require(isinstance(result.get('gpu'), str) and result['gpu'].strip()
+            and result.get('convolution_backward') == 'PASS' and result.get('paddle2onnx') == '1.3.1'
+            and result.get('onnx_runtime', {}).get('cpu') == 'PASS',
+            'Incomplete Paddle GPU, conversion or ONNX CPU result')
+    required = {'cublas64_12.dll', 'cudnn64_9.dll', 'cudart64_12.dll', 'libiomp5md.dll', 'libpaddle.pyd'}
+    require(required <= seen, 'Missing OCR compute libraries')
+    for prefix in ('paddle2onnx_cpp2py_export', 'onnxruntime_pybind11_state'):
+      require(any(name.startswith(prefix) and name.endswith('.pyd') for name in seen),
+              'Missing OCR native extension: ' + prefix)
 
 
 def verifyReport(install, reportPath, *, case, expectedPid, snapshotId):
@@ -62,6 +123,8 @@ def verifyReport(install, reportPath, *, case, expectedPid, snapshotId):
   require(pinned and len(dlls)==1 and matchesInstalledFile(dlls[0]['path'], core/native)
           and dlls[0]['bytes']==pinned['size'] and dlls[0]['sha256']==pinned['sha256']==fileHash(core/native)
           and dlls[0] in report['native_files'],'No native DLL evidence matching this slot')
+  if case == 'ocr' or 'compute_files' in report or 'compute_role' in report or WORKER in mounted.get('catalog', {}):
+    verifyCompute(root, snapshot, report)
   if case=='dataloader-spawn':
     child=report['result']['steps']['worker'];callback=child['callback'];lease=callback['lease']
     require(child['status']==callback['status']=='PASS' and callback['runtime_identity']==expected

@@ -17,6 +17,24 @@ python scripts/release_wizard_emo_vision_train.py validate --candidate $candidat
 待验收目录应与旧 ZIP 和正式安装分离。旧完整包即使超限，也不是新根包、组件或分片的校验输入。
 validate 仅核对候选本地内容，不授予发布资格；正式预检另要求匹配且干净的打包仓。
 
+### 可选的 OCR 联合构建
+
+仅在需要 OCR 时，给 `prepare`、`assets` 和 `build-sbs` 都传
+`--profile ci/visionworkshop-paddleocr.json`。默认生产配方不读取 OCR 资源。
+
+1. 在产品仓使用 `scripts/prepare_ocr_training.py --stage <输入根>/static/ocr` 准备训练副本，
+   使用 `scripts/prepare_ocr_official.py --source <授权原件> --output <输入根>/static/models/ocr`
+   准备两个带字典和预处理说明的推理模型。输入根和资源输出目录应分开。
+2. 在打包仓运行 `python scripts/build_vision_train_modular.py prepare --profile ci/visionworkshop-paddleocr.json --output <依赖目录>`。
+   使用生成的清单准备同一份 Windows cp312 运行环境，核对 preparation.json 中 Paddle GPU 3.2.2
+   cu129 和 paddle2onnx 1.3.1 的轮子摘要，保留 pip 安装报告。沿用原 ORT GPU 和 OpenCV 提供方。
+3. 已有完整的静态资源目录时，可将两份已核对副本放在其对应的 static 子目录，
+   直接作为 `build-sbs --assets-root` 输入。若走原有在线 `assets` 准备流程，另传
+   `--ocr-assets-root <输入根>`，OCR 输入仍只从本地读取。
+4. 沿用上面的双仓构建与验证命令，按需用 `--install-module resource.ocr-inference`
+   加入推理预置模型，用 `--install-module feature.paddleocr` 加入训练及其依赖。两者可同时选。
+   训练工具、配方、模型和许可均核对完整目录摘要，变更这些资源时需重新联合构建。
+
 ## 构建约束与实测
 
 - 完整构建：Windows x64，使用固定的 CPython 3.12.10、PyInstaller 6.18.0、PyQt5 5.15.9，及独立完成依赖/CRT 准备的解释器。运行 `scripts/build_vision_train_modular.py build-sbs --help`。指定 `--source-root`、两仓 `--expect-app-sha` / `--expect-packager-sha`、全新 `--output`、已核对的依赖报告/资源/CRT、固定 zstandard wheel、Core 版本、渠道、修订和一份实际 UTF-8 `--release-notes`。构建开始及写出清单前均核对干净 Git 来源。可重复指定 `--previous-media`，引用历史 P5 清单及同目录或按清单相对路径存放的原分片；缺片往前查找，无可复用候选则重打对应组件。已有但内容异常的材料必须先查明，不伪装成正常缓存缺失。

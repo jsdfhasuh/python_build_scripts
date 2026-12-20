@@ -25,6 +25,7 @@ from vision_train_sbs_archive import packageMaterial
 from vision_train_sbs_archive import regularFiles
 from vision_train_sbs_receipts import captureSource
 from vision_train_sbs_receipts import selectPrevious
+import vision_train_sbs_ocr as ocr
 from vision_train_sbs_delivery import ABI, ENTRY, initialBoot, splitBaseline, verifyMaterial
 
 
@@ -83,7 +84,12 @@ def moduleEntries(root: Path, imports: list[str], resources: dict[str, str], row
   paths = {row['path'] for row in rows}
   entries = set()
   for logical, relative in resources.items():
-    if relative in paths:
+    required = {relative + '/' + name for name in ocr.entryFiles(logical)}
+    if required:
+      if not required <= paths:
+        raise BuildConfigError('Incomplete OCR resource entrypoints: ' + logical)
+      entries.update(required)
+    elif relative in paths:
       entries.add(relative)
     else:
       candidates = sorted(p for p in paths if p.startswith(relative + '/'))
@@ -128,6 +134,11 @@ def moduleRecord(moduleId: str, declaration: dict, ownership: dict, lock: dict,
               'python_paths': ['site-packages'] if declaration['import_roots'] else [],
               'dll_dirs': nativeDirectories(files, modulePayload=True), 'resources': resources,
               'entrypoints': moduleEntries(root, declaration['import_roots'], resources, files)}
+  if moduleId in ocr.NATIVE_FILES:
+    native = {row['path'] for row in files if row['path'].startswith((
+      'site-packages/nvidia/', 'site-packages/paddle/', 'site-packages/paddle2onnx/'))
+      and row['path'].lower().endswith(('.pyd', '.dll'))}
+    contract['entrypoints'] = sorted(native.union(contract['entrypoints']))
   return {'protocol_version': 5, 'module_id': moduleId, 'contract': contract,
           'content_sha256': digestJson(files), 'contract_sha256': digestJson(contract)}
 
@@ -334,6 +345,15 @@ def finishCandidate(args, output: Path, reports: Path, core: Path, modules: Path
   required={'python/'+p for p in ('sbs_catalog.py','sbs_media.py','sbs_runtime.py','sbs_transfer.py',
             'module_runtime_check.py','module_runtime_check_snapshot.py','project__func/model_resources.py',
             'project__func/project_reopen.py')}
+  if ocr.WORKER in catalog:
+    required.update('python/' + p for p in (
+      'ocr_worker_entry.py', 'module_runtime_check_ocr.py',
+      'module_capabilities.py', 'backend/base.py',
+      'kaggle_func/ocr_build.py', 'kaggle_func/ocr_cloud_entry.py', 'kaggle_func/runtime_bootstrap.py',
+      'kaggle_func/build_contract.py', 'kaggle_func/payload_contract.py',
+      'backend/ocr_recipe.py', 'backend/paddleocr_backend.py',
+      'backend/ocr_checkpoint.py', 'backend/ocr_train_worker.py',
+      'backend/ocr_export_worker.py', 'backend/ocr_native_probe.py', 'backend/ocr_onnx.py'))
   retired = {'python/'+p for p in P5_RETIRED_ENTRIES}
   retired.update('python/scripts/'+p for p in P5_RETIRED_SCRIPTS)
   if not required<=paths or paths & retired:

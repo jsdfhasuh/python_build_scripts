@@ -30,6 +30,7 @@ from build_records import objectHash
 from build_records import rejectLinks
 from build_records import scanFiles
 from scripts import verify_vision_train_modules as loader
+import vision_train_sbs_ocr as ocr
 from vision_train_modular_crt import loadRuntimeProfile
 from vision_train_modular_crt import prepareRuntime
 from vision_train_modular_crt import qualifyVendorCrt
@@ -90,7 +91,7 @@ def copyTree(source: Path, destination: Path, *, excludeModels: bool = False,
     for name in folders + names:
       rejectLinks(base / name)
     folders[:] = [name for name in folders if name not in OMIT_SOURCE_PARTS
-                  and not (excludeModels and base == source and name == 'models')]
+                  and not (excludeModels and base == source and name in ('models', 'ocr'))]
     for name in names:
       if name.endswith(('.pyc', '.pyo')) or (name in omitRootFiles and base == source):
         continue
@@ -102,6 +103,8 @@ def loadProfile(path: Path) -> tuple[dict, dict]:
   profile = json.loads(path.read_text(encoding='utf-8'))
   if profile.get('schema_version') != 1:
     raise BuildConfigError('Unsupported modular builder profile')
+  if profile.get('base_profile') == PROFILE.name:
+    profile = ocr.extendProfile(json.loads(PROFILE.read_text(encoding='utf-8')), profile)
   pins = readConstraints(ROOT / profile['constraints'])
   for name, version in profile['extra_pins'].items():
     if name in pins and pins[name] != version:
@@ -160,6 +163,8 @@ def prepareInputs(args) -> dict:
             'constraints': str(output / 'constraints.txt'),
             'namespace_providers': profile['namespace_providers'],
             'scope': 'Selected closures; the root application requirements are not installed wholesale'}
+  if ocr.WORKER in seeds:
+    result.update(base_profile_sha256=fileHash(PROFILE), extra_archives=profile['extra_archives'])
   writeCanonical(output / 'preparation.json', result)
   return result
 
@@ -171,8 +176,16 @@ def prepareAssets(args) -> dict:
   if (assets == source or assets.is_relative_to(source) or source.is_relative_to(assets)
       or assets.is_relative_to(ROOT)):
     raise BuildConfigError('Prepared resources need an isolated directory outside both checkouts')
+  if ocr.TRAINING in profile['resources']:
+    if not getattr(args, 'ocr_assets_root', None):
+      raise BuildConfigError('The OCR profile requires --ocr-assets-root with prepared static files')
+    for owner, logical in ocr.RESOURCE_PATHS.items():
+      ocr.verifyDirectory(args.ocr_assets_root / logical, profile['resources'][owner])
   assets.mkdir(parents=True, exist_ok=False)
   copyTree(source / 'static/models', assets / 'static/models')
+  if ocr.TRAINING in profile['resources']:
+    for logical in ocr.RESOURCE_PATHS.values():
+      copyTree(args.ocr_assets_root / logical, assets / logical)
   sys.path.insert(0, str(source))
   try:
     patchcore = runpy.run_path(str(source / 'anomaly_func/pretrained_weights.py'))
@@ -387,11 +400,16 @@ def copyResources(source: Path, modules: Path, profile: dict) -> dict:
       rejectLinks(path)
       if not path.exists():
         raise BuildConfigError('Offline resource has not been prepared: ' + logical)
-      relative = Path(logical).relative_to('static/models').as_posix()
+      if name in ocr.RESOURCE_PATHS:
+        ocr.verifyDirectory(path, declaration)
+      relative = ('ocr-training' if logical == 'static/ocr' else
+                  Path(logical).relative_to('static/models').as_posix())
       physical = 'resources/' + relative
       destination = modules / name / 'payload' / physical
       if path.is_dir():
         copyTree(path, destination)
+        if name in ocr.RESOURCE_PATHS:
+          ocr.verifyDirectory(destination, declaration)
         contents = [file for file in path.rglob('*') if file.is_file()]
       else:
         copyFile(path, destination)
@@ -405,6 +423,9 @@ def copyResources(source: Path, modules: Path, profile: dict) -> dict:
     resources[name] = mapping
   actual = {path.relative_to(source).as_posix() for path in (source / 'static/models').rglob('*')
             if path.is_file() and '__pycache__' not in path.parts}
+  if ocr.TRAINING in resources:
+    actual.update(path.relative_to(source).as_posix()
+                  for path in (source / 'static/ocr').rglob('*') if path.is_file())
   if actual != owned:
     raise BuildConfigError('Unassigned model resources: ' + ', '.join(sorted(actual - owned)))
   return resources
@@ -436,6 +457,8 @@ def makeCatalog(profile: dict, ownership: dict, distributions: dict, resources: 
   for name in resources:
     catalog[name] = {'kind': 'resource', 'label': profile['resources'][name]['label'],
                      'requires': [], 'distributions': {}, 'import_roots': []}
+  if ocr.TRAINING in resources:
+    ocr.bindCatalog(catalog, ownership)
   return catalog
 
 
@@ -792,8 +815,11 @@ def buildCandidate(args) -> dict:
     distributions = readDistributions(site)
     provenance = readProvenance(args.install_report)
     seeds = pinnedSeeds(profile, pins)
+    requirements = {'feature.yolo': vendor['ultralytics']['requirements']}
+    if ocr.WORKER in seeds:
+      requirements[ocr.WORKER] = ocr.SOURCE_REQUIREMENTS
     ownership = resolveOwnership(distributions, seeds, providers=profile['distribution_providers'],
-      sourceRequirements={'feature.yolo': vendor['ultralytics']['requirements']},
+      sourceRequirements=requirements,
       includeConsumers=True)
     for name in ownership['distribution_owners']:
       if distributions[name]['version'] != pins.get(name):
@@ -808,6 +834,8 @@ def buildCandidate(args) -> dict:
     loader.writeReport(reports / 'auxiliary-payload-compatibility.json', auxiliary)
     inventory = inventoryPayload(site, distributions, ownership,
                                  namespaceProviders=profile['namespace_providers'], omittedPython=omitted)
+    if ocr.WORKER in seeds:
+      ocr.verifyNative(inventory)
     loader.writeReport(reports / 'installed-distributions.json', {'distributions': distributions,
                                                                'provenance': provenance})
     loader.writeReport(reports / 'ownership.json', ownership)
@@ -862,6 +890,8 @@ def parseArgs(argv=None):
   parser.add_argument('--profile', type=Path, default=PROFILE)
   parser.add_argument('--source-root', type=Path)
   parser.add_argument('--assets-root', type=Path)
+  parser.add_argument('--ocr-assets-root', type=Path,
+                      help='Offline input for assets: contains static/ocr and static/models/ocr')
   parser.add_argument('--output', type=Path, required=True)
   parser.add_argument('--build-python', type=Path)
   parser.add_argument('--runtime-python', type=Path)
