@@ -9,6 +9,7 @@ import unittest
 from build_config import BuildConfigError
 from vision_train_modular_build import PROFILE
 from vision_train_modular_build import copyApplication
+from vision_train_modular_build import copyPaddleOpenMP
 from vision_train_modular_build import copyResources
 from vision_train_modular_build import loadProfile
 from vision_train_modular_build import makeCatalog
@@ -31,7 +32,7 @@ class OcrProfileTests(unittest.TestCase):
   def setUp(self):
     folder = tempfile.TemporaryDirectory()
     self.addCleanup(folder.cleanup)
-    self.root = Path(folder.name)
+    self.root = Path(folder.name).resolve()
     self.profile, self.pins = loadProfile(OCR_PROFILE)
     self.seeds = pinnedSeeds(self.profile, self.pins)
 
@@ -97,6 +98,44 @@ class OcrProfileTests(unittest.TestCase):
     del files['nvidia/cublas/bin/cublas64_12.dll']
     with self.assertRaisesRegex(BuildConfigError, 'Missing or misplaced'):
       ocr.verifyNative({'files': files})
+
+  def testPrivatePaddleOpenMPChangesNativeContractAndCannotReuseOldModule(self):
+    from build_records import fileHash
+    from vision_train_sbs_receipts import captureSource, selectPrevious
+
+    payload = self.root / ocr.PADDLE / 'payload'
+    libs = payload / 'site-packages/paddle/libs'
+    libs.mkdir(parents=True)
+    (libs / 'mkldnn.dll').write_bytes(b'consumer')
+    source = self.root / 'crt/dlls/vcomp140.dll'
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b'official')
+    pin = {'bytes': 8, 'sha256': fileHash(source)}
+    crt = {'files': {source.name: pin}, 'core_files': {}, 'source': {'url': 'fixture'}}
+
+    def receipt():
+      rows = fileRows(payload)
+      declaration = dict(kind='runtime', requires=[], distributions={}, import_roots=['paddle'])
+      record = moduleRecord(ocr.PADDLE, declaration, {'consumer_distributions': {}},
+                            {'python': {}}, {}, rows, self.root)
+      return record, captureSource(ocr.PADDLE, record, rows, payload, {}, {})
+
+    previous, _ = receipt()
+    source.write_bytes(b'modified')
+    with self.assertRaisesRegex(BuildConfigError, 'pinned identity'):
+      copyPaddleOpenMP(self.root, self.root / 'crt', crt)
+    source.write_bytes(b'official')
+    proof = copyPaddleOpenMP(self.root, self.root / 'crt', crt)
+    self.assertEqual(proof['owner'], ocr.PADDLE)
+    self.assertEqual(fileHash(libs / source.name), pin['sha256'])
+    current, fresh = receipt()
+    self.assertIn(proof['path'], current['contract']['entrypoints'])
+    self.assertNotEqual(previous['contract_sha256'], current['contract_sha256'])
+    self.assertNotEqual(previous['content_sha256'], current['content_sha256'])
+    self.assertEqual(fresh['receipts'], {})
+    self.assertEqual(selectPrevious(fresh, self.root, previous, {}), (fresh, {}))
+    with self.assertRaisesRegex(BuildConfigError, 'Duplicate'):
+      copyPaddleOpenMP(self.root, self.root / 'crt', crt)
 
   def testInstalledComputeEvidenceUsesOnlyThePinnedModuleSlot(self):
     from scripts.verify_vision_train_sbs_report import verifyCompute

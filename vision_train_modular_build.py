@@ -34,6 +34,7 @@ import vision_train_sbs_ocr as ocr
 from vision_train_modular_crt import loadRuntimeProfile
 from vision_train_modular_crt import prepareRuntime
 from vision_train_modular_crt import qualifyVendorCrt
+from vision_train_modular_crt import verifyFile
 from vision_train_module_inventory import buildDependencyLock
 from vision_train_module_inventory import inventoryPayload
 from vision_train_module_inventory import importRoot
@@ -79,6 +80,21 @@ def copyFile(source: Path, destination: Path) -> None:
     raise BuildConfigError('Duplicate packaged file: ' + str(destination))
   destination.parent.mkdir(parents=True, exist_ok=True)
   shutil.copy2(source, destination)
+
+
+def copyPaddleOpenMP(modules: Path, crtRoot: Path, crtProfile: dict) -> dict:
+  """Supply mkldnn's private dependency from the verified Microsoft cabinet, not a wheel."""
+  name = 'vcomp140.dll'
+  declared = crtProfile['files'][name]
+  relative = 'site-packages/paddle/libs/' + name
+  target = modules / ocr.PADDLE / 'payload' / relative
+  if name in crtProfile['core_files'] or not (target.parent / 'mkldnn.dll').is_file():
+    raise BuildConfigError('The Microsoft OpenMP runtime requires the private Paddle mkldnn owner')
+  source = crtRoot / 'dlls' / name
+  verifyFile(source, declared)
+  copyFile(source, target)
+  verifyFile(target, declared)
+  return {'owner': ocr.PADDLE, 'path': relative, 'source': crtProfile['source'], **declared}
 
 
 def copyTree(source: Path, destination: Path, *, excludeModels: bool = False,
@@ -854,6 +870,9 @@ def buildCandidate(args) -> dict:
     crtRoot = args.crt_root.resolve()
     crt = qualifyVendorCrt(site, distributions, provenance, ownership, crtRoot,
                            crtProfile, contract, reports)
+    if ocr.WORKER in seeds:
+      loader.writeReport(reports / 'paddle-openmp-source.json',
+                         copyPaddleOpenMP(modules, crtRoot, crtProfile))
     for name, destination in crtProfile['core_files'].items():
       if destination.startswith('native/'):
         copyFile(crtRoot / 'dlls' / name, core / destination)
