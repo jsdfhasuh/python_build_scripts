@@ -20,11 +20,15 @@ validate 仅核对候选本地内容，不授予发布资格；正式预检另�
 ### 可选的 OCR 联合构建
 
 仅在需要 OCR 时，给 `prepare`、`assets` 和 `build-sbs` 都传
-`--profile ci/visionworkshop-paddleocr.json`。默认生产配方不读取 OCR 资源。
+`--profile ci/visionworkshop-paddleocr.json`。1.2.0 Stable 工作流显式选用此配方，
+生成 15 个组件，首装仍用小根包。命令行省略配方时不读取 OCR 资源。
 
 1. 在产品仓使用 `scripts/prepare_ocr_training.py --stage <输入根>/static/ocr` 准备训练副本，
-   使用 `scripts/prepare_ocr_official.py --source <授权原件> --output <输入根>/static/models/ocr`
-   准备两个带字典和预处理说明的推理模型。输入根和资源输出目录应分开。
+   再执行 `scripts/prepare_ocr_cloud.py --home <输入根>/static/ocr` 生成云端清单，无需下载云端环境。
+   将产品仓 `build-inputs/ocr-official` 的配置和许可复制到独立原件目录，按 NOTICE.txt
+   固定的版本补齐 det.onnx、rec.onnx。用
+   `scripts/prepare_ocr_official.py --source <原件目录> --output <输入根>/static/models/ocr`
+   核对六个文件、封装推理模型并验证样图。输入根和资源输出目录应分开。
 2. 在打包仓运行 `python scripts/build_vision_train_modular.py prepare --profile ci/visionworkshop-paddleocr.json --output <依赖目录>`。
    使用生成的清单准备同一份 Windows cp312 运行环境，核对 preparation.json 中 Paddle GPU 3.2.2
    cu129 和 paddle2onnx 1.3.1 的轮子摘要，保留 pip 安装报告。沿用原 ORT GPU 和 OpenCV 提供方。
