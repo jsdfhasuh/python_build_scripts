@@ -103,5 +103,16 @@ def entryFiles(logical: str) -> list[str]:
         name = f'PP-OCRv5_{tier}_{role}'
         paths.extend([f'PaddleOCR/configs/{role}/PP-OCRv5/{name}.yml',
                       f'weights/{name}_pretrained.pdparams'])
+    paths.extend(['v6/manifest.json', 'v6/PaddleOCR/LICENSE', 'v6/PaddleOCR/tools/train.py',
+                  'v6/PaddleOCR/tools/export_model.py', 'v6/cloud/ocr_resources.json',
+                  'v6/cloud/PaddleOCR/tools/train.py', 'v6/cloud/PaddleOCR/LICENSE'])
+    for prefix in ('v6/', 'v6/cloud/'):
+      for dictionary in ('ppocrv6_dict.txt', 'ppocrv6_tiny_dict.txt'):
+        paths.append(f'{prefix}PaddleOCR/ppocr/utils/dict/{dictionary}')
+    for role in ('det', 'rec'):
+      for tier in ('tiny', 'small', 'medium'):
+        name = f'PP-OCRv6_{tier}_{role}'
+        paths.extend([f'v6/PaddleOCR/configs/{role}/PP-OCRv6/{name}.yml',
+                      f'v6/weights/{name}_pretrained.pdparams'])
     return paths
   return []

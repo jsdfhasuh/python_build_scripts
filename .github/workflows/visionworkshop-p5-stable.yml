@@ -147,6 +147,10 @@ jobs:
           if ($LASTEXITCODE) { throw 'Pinned OCR training material preparation failed.' }
           & $env:RUNTIME_PYTHON source/scripts/prepare_ocr_cloud.py --home ocr-input/static/ocr *> reports/ocr-cloud.log
           if ($LASTEXITCODE) { throw 'OCR cloud lock verification failed.' }
+          & $env:RUNTIME_PYTHON source/scripts/prepare_ocr_training.py --v6 --download --source ocr-training --stage ocr-input/static/ocr/v6 *> reports/ocr-v6-training.log
+          if ($LASTEXITCODE) { throw 'PP-OCRv6 training material preparation failed.' }
+          & $env:RUNTIME_PYTHON source/scripts/prepare_ocr_cloud.py --v6 --home ocr-input/static/ocr *> reports/ocr-v6-cloud.log
+          if ($LASTEXITCODE) { throw 'PP-OCRv6 cloud lock verification failed.' }
       - name: Prepare existing official CRT and model/static materials
         run: |
           & $env:BUILD_PYTHON packager/scripts/build_vision_train_modular.py crt --profile $env:OCR_PROFILE --source-root source --output modular-crt --crt-license-fallback source/build-inputs/windows-crt/Visual-C-V14-License-Redistributable_and_Runtime_ENU.docx *> reports/crt.log

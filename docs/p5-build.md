@@ -25,6 +25,8 @@ validate 仅核对候选本地内容，不授予发布资格；正式预检另�
 
 1. 在产品仓使用 `scripts/prepare_ocr_training.py --stage <输入根>/static/ocr` 准备训练副本，
    再执行 `scripts/prepare_ocr_cloud.py --home <输入根>/static/ocr` 生成云端清单，无需下载云端环境。
+   在同一输入根继续执行 `scripts/prepare_ocr_training.py --v6 --stage <输入根>/static/ocr/v6`
+   和 `scripts/prepare_ocr_cloud.py --v6 --home <输入根>/static/ocr`，两代材料共用训练组件。
    将产品仓 `build-inputs/ocr-official` 的配置和许可复制到独立原件目录，按 NOTICE.txt
    固定的版本补齐 det.onnx、rec.onnx。用
    `scripts/prepare_ocr_official.py --source <原件目录> --output <输入根>/static/models/ocr`

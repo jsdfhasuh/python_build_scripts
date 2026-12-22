@@ -51,7 +51,7 @@
     "resource.ocr-training": {
       "label": "文字训练工具和预训练权重",
       "paths": ["static/ocr"],
-      "inventory_sha256": "725fbda6c5066045d6bf1991f7f6ba594153e7fcb5dc10d64298fc1c1b66966f"
+      "inventory_sha256": "00678c464b434cb95be171a5d1a00b7d3520cacaff3aa61951286ed5e7048db9"
     }
   }
 }
